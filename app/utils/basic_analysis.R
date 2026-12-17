@@ -63,21 +63,21 @@ convert_seurat_v4_to_v5 <- function(so, use_bpcells = FALSE, bpcells_outdir, pro
 convert_bpcells_so_to_normal <- function(so) {
   so2 <- SeuratObject::JoinLayers(so)
 
-  if (class(so2@assays$RNA@layers$counts) %in% c("RenameDims", "IterableMatrix", "ColBindMatrices")) {
+  if (class(so2@assays$RNA@layers$counts)[1] %in% c("RenameDims", "IterableMatrix", "ColBindMatrices")) {
     counts <- as(so2@assays$RNA@layers$counts, "dgCMatrix")
     rownames(counts) <- rownames(so2)
     colnames(counts) <- colnames(so2)
     so2@assays$RNA@layers$counts <- counts
   }
 
-  if (class(so2@assays$RNA@layers$data) %in% c("RenameDims", "IterableMatrix", "ColBindMatrices")) {
+  if (class(so2@assays$RNA@layers$data)[1] %in% c("RenameDims", "IterableMatrix", "ColBindMatrices")) {
     data <- as(so2@assays$RNA@layers$data, "dgCMatrix")
     rownames(data) <- rownames(so2)
     colnames(data) <- colnames(so2)
     so2@assays$RNA@layers$data <- data
   }
 
-  if (class(so2@assays$RNA@layers$scale.data) %in% c("RenameDims", "IterableMatrix", "ColBindMatrices")) {
+  if (class(so2@assays$RNA@layers$scale.data)[1] %in% c("RenameDims", "IterableMatrix", "ColBindMatrices")) {
     scale.data <- as(so2@assays$RNA@layers$scale.data, "matrix")
     so2@assays$RNA@layers$scale.data <- scale.data
   }
@@ -305,7 +305,7 @@ load_10x_mtx_with_bpcells <- function(
       # If ensemble id, convert ENSEMBL ID to SYMBOL
       ENS_pattern <- "^ENS[A-Z]{0,4}[A-Z]{1}\\d{11}(\\.\\d+)?$"
       is_ens <- grepl(ENS_pattern, gene_raw)
-      if (sum(is_ens) > 10) { # 原始基因格式为ENSEMBL ID，需转为SYMBOL
+      if (sum(is_ens) > 10) { # The original gene format is ENSEMBL ID, which needs to be converted to SYMBOL.
         run_ENS_to_SYMBOL_flag <- TRUE
         ens_id <- which(is_ens)
         ens_raw <- gene_raw[ens_id]
@@ -408,7 +408,7 @@ load_data_dir <- function(
     sample_i <- sample_dirs[i]
 
     if (is.function(progress_callback)) {
-      progress_callback(current = i, total = length(sample_dirs) + 1, current_item = basename(sample_i))
+      progress_callback(current = i, total = length(sample_dirs), current_item = basename(sample_i))
     }
 
     file <- list.files(sample_i, full.names = TRUE)[1]
@@ -1038,6 +1038,41 @@ find_markers <- function(
 
 
 
+.map_model_to_deepcellseek <- function (model)
+{
+    model_mapping <- list(
+      `gpt-4o` = list(provider = "OpenAI",
+        modelName = "gpt-4o"), 
+      `gpt-5` = list(provider = "OpenAI",
+        modelName = "gpt-5"), 
+      `deepseek-reasoner` = list(provider = "DeepSeek",
+        modelName = "deepseek-reasoner"), 
+      `deepseek-chat` = list(provider = "DeepSeek",
+        modelName = "deepseek-chat"), 
+      `claude-3-7-sonnet-20250219` = list(provider = "Claude",
+        modelName = "claude-3-7-sonnet-20250219"), 
+      `claude-opus-4-1-20250805` = list(provider = "Claude",
+        modelName = "claude-opus-4-1-20250805"), 
+      `gemini-2.0-flash` = list(provider = "Gemini",
+        modelName = "gemini-2.0-flash"), 
+      `gemini-2.5-flash` = list(provider = "Gemini",
+        modelName = "gemini-2.5-flash"), 
+      `kimi-k2-turbo-preview` = list(provider = "Kimi",
+        modelName = "kimi-k2-turbo-preview"), 
+      `kimi-k2.6` = list(provider = "Kimi",
+        modelName = "kimi-k2.6"), 
+      `doubao-seed-1-6-250615` = list(provider = "DouBao",
+        modelName = "doubao-seed-1-6-250615"))
+    if (model %in% names(model_mapping)) {
+        return(model_mapping[[model]])
+    }
+    else {
+        cat("\342\232\240\357\270\217 Model", model, "not found in DeepCellSeek mapping\n")
+        return(NULL)
+    }
+}
+
+
 my_deepcellseek_celltype <- function(
   marker_df, 
   tissuename, 
@@ -1059,7 +1094,7 @@ my_deepcellseek_celltype <- function(
 
   formatted_clusters <- DeepCellSeek:::format_clusters_for_deepcellseek(processed_input)
   # cat(formatted_clusters)
-  model_mapping <- DeepCellSeek:::map_model_to_deepcellseek(model)
+  model_mapping <- .my_map_model_to_deepcellseek(model)
   if (is.null(model_mapping)) {
       stop("❌ Model not supported: ", model)
   }
@@ -1101,7 +1136,7 @@ my_deepcellseek_subcelltype <- function(
 
   formatted_clusters <- DeepCellSeek:::format_clusters_for_deepcellseek(processed_input)
   # cat(formatted_clusters)
-  model_mapping <- DeepCellSeek:::map_model_to_deepcellseek(model)
+  model_mapping <- .map_model_to_deepcellseek(model)
   if (is.null(model_mapping)) {
       stop("❌ Model not supported: ", model)
   }

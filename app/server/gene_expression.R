@@ -348,6 +348,12 @@
 
 	  file_format <- input[["radiobutton_gene_expression_file_format"]]
 
+	  if (file_format == ".pdf") {
+	    device <- cairo_pdf
+	  } else {
+	    device <- NULL
+	  }
+
 	  # 创建文件
 	  file_name <- paste0(file_name, file_format)
 	  file_path <- file.path(figure_dir, file_name)
@@ -360,7 +366,7 @@
 	    height = input[["gene_expression_height"]],
 	    width = input[["gene_expression_width"]], 
 	    dpi = input[["gene_expression_dpi"]] %>% as.numeric(), 
-	    device = cairo_pdf
+	    device = device
 	  )
 	  # dev.off()
 	  

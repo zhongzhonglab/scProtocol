@@ -1,7 +1,7 @@
 
 
 
-# 计算 attribute (cell subset) 选项的响应式表达式
+# Evaluates a reactive expression for attribute (cell subset) options
 cell_attributes_deg_show_choices_for_cell_subset <- reactive({
   if (is.null(obj[["so_filter"]])) {
     return(character(0))
@@ -34,14 +34,14 @@ observeEvent(cell_attributes_deg_show_choices_for_cell_subset(), {
   
   selected_attr <- choices[1]
   
-  # 1. 更新 attribute 下拉框
+  # 1. Update attribute drop-down box
   updateSelectInput(
     session, 
     "picker_deg_attribute_cell_subset",
     choices = choices, 
     selected = selected_attr)
   
-  # 2. 直接用 selected_attr（而不是读 input）更新 values
+  # 2. Update values directly with selected_attr (instead of reading input)
   attr_values <- unique(obj[["so_filter"]]@meta.data[, selected_attr]) %>% sort()
   
   updateSelectizeInput(
@@ -53,7 +53,7 @@ observeEvent(cell_attributes_deg_show_choices_for_cell_subset(), {
 }, priority = 0)
 
 
-# 单独监听用户手动切换 attribute 的事件
+# Separately listen to events where the user manually switches attributes
 observeEvent(input[["picker_deg_attribute_cell_subset"]], {
   shiny::req(obj[["so_filter"]])
   group_name <- input[["picker_deg_attribute_cell_subset"]]
@@ -95,7 +95,7 @@ observeEvent(input[["btn_deg_select_subset"]], {
 
 
 
-# 计算 attribute (two groups) 选项的响应式表达式
+# Evaluates a reactive expression for attribute (two groups) options
 cell_attributes_deg_show_choices_for_two_groups <- reactive({
   if (is.null(obj[["so_deg"]])) {
     return(character(0))
@@ -166,6 +166,7 @@ observeEvent(input[["picker_deg_attribute_two_groups"]], {
 observeEvent(input[["btn_run_deg"]], {
   shiny::req(obj[["so_deg"]])
 
+  warning_msgs <- c()
   so_deg <- obj[["so_deg"]]
   group_by <- input[["picker_deg_attribute_two_groups"]]
   group_values <- input[["picker_deg_attribute_two_groups_values"]]
@@ -180,7 +181,7 @@ observeEvent(input[["btn_run_deg"]], {
         title="Error", 
         "Please select two groups.", 
         size = "m", 
-        easyColse = FALSE, 
+        easyClose = FALSE, 
         fade = TRUE, 
         footer = modalButton("OK")
       )
@@ -192,7 +193,7 @@ observeEvent(input[["btn_run_deg"]], {
         title="Error", 
         "The number of selected groups must be 2.", 
         size = "m", 
-        easyColse = FALSE, 
+        easyClose = FALSE, 
         fade = TRUE, 
         footer = modalButton("OK")
       )
@@ -228,8 +229,8 @@ observeEvent(input[["btn_run_deg"]], {
         assay = Seurat::DefaultAssay(so_deg), 
         logfc.threshold = 0.25)
 
-      colnames(de_genes)[match("pct.1", colnames(de_genes))] <- paste0(group_values[1], "_pct.1")
-      colnames(de_genes)[match("pct.2", colnames(de_genes))] <- paste0(group_values[2], "_pct.2")
+      colnames(de_genes)[match("pct.1", colnames(de_genes))] <- group_values[1]
+      colnames(de_genes)[match("pct.2", colnames(de_genes))] <- group_values[2]
 
       p <- plot_DEG_1(
         de_genes, 
@@ -247,7 +248,7 @@ observeEvent(input[["btn_run_deg"]], {
             title="Error", 
             "There are no sample attribution in data. Please check your data.", 
             size = "m", 
-            easyColse = FALSE, 
+            easyClose = FALSE, 
             fade = TRUE, 
             footer = modalButton("OK")
           )
@@ -267,7 +268,7 @@ observeEvent(input[["btn_run_deg"]], {
             title="Error", 
             glue::glue("Group {group_values[1]} has fewer than 2 samples."), 
             size = "m", 
-            easyColse = FALSE, 
+            easyClose = FALSE, 
             fade = TRUE, 
             footer = modalButton("OK")
           )
@@ -281,7 +282,7 @@ observeEvent(input[["btn_run_deg"]], {
             title="Error", 
             glue::glue("Group {group_values[2]} has fewer than 2 samples."), 
             size = "m", 
-            easyColse = FALSE, 
+            easyClose = FALSE, 
             fade = TRUE, 
             footer = modalButton("OK")
           )
@@ -315,7 +316,7 @@ observeEvent(input[["btn_run_deg"]], {
     obj[["plot_object_deg_scatter_plot"]] <- p
 
 
-    # ------------------------------------ Enrichment Plot --------------------------------- #
+    # ------------------------------------ Enrichment Analysis --------------------------------- #
     if (input[["checkbox_deg_run_enrichment_or_not"]]) {
       run_Enrichment_flag <- TRUE
     }
@@ -325,12 +326,12 @@ observeEvent(input[["btn_run_deg"]], {
       p_val_threshold <- 0.05
       top_k_degs <- 100
       abs_log2FC_threshold <- 0.5
-      case_degs <- de_genes %>% 
+      group1_degs <- de_genes %>% 
         dplyr::filter(avg_log2FC > abs_log2FC_threshold) %>% 
         dplyr::filter(p_val < p_val_threshold) %>% 
         head(top_k_degs) %>% 
         rownames() # up regulate
-      control_degs <- de_genes %>% 
+      group2_degs <- de_genes %>% 
         dplyr::filter(avg_log2FC < -abs_log2FC_threshold) %>% 
         dplyr::filter(p_val < p_val_threshold) %>% 
         head(top_k_degs) %>% 
@@ -350,8 +351,8 @@ observeEvent(input[["btn_run_deg"]], {
       ############ GO ###########
       ###########################
       {
-        enrich.go.case <- run_GO_1_offline(
-          case_degs, 
+        enrich.go.group1 <- run_GO_1_offline(
+          group1_degs, 
           species = species, 
           ont = "ALL", 
           pAdjustMethod = pAdjustMethod, 
@@ -359,8 +360,8 @@ observeEvent(input[["btn_run_deg"]], {
           qvalueCutoff = 1
         )
 
-        enrich.go.control <- run_GO_1_offline(
-          control_degs, 
+        enrich.go.group2 <- run_GO_1_offline(
+          group2_degs, 
           species = species, 
           ont = "ALL", 
           pAdjustMethod = pAdjustMethod, 
@@ -368,28 +369,38 @@ observeEvent(input[["btn_run_deg"]], {
           qvalueCutoff = 1
         )
 
-        obj[["deg_go_res_list"]] <- list(enrich.go.case, enrich.go.control)
-        g1_name <- colnames(obj[["deg_df"]])[3]
-        g2_name <- colnames(obj[["deg_df"]])[4]
+        if (is.null(enrich.go.group1) || is.null(enrich.go.group2)) {
+          idx <- which(lapply(list(enrich.go.group1, enrich.go.group2), is.null) %>% unlist())
+          group_null <- group_values[idx]
+          warning_msgs <- c(
+            warning_msgs,
+            glue::glue("GO results of DEGs in Group {paste0(group_null, collapse=', ')} are not available.")
+          )
+          obj[["df_deg_go_enrichment"]] <- NULL
+        } else {
+          obj[["deg_go_res_list"]] <- list(enrich.go.group1, enrich.go.group2)
+          g1_name <- colnames(obj[["deg_df"]])[3]
+          g2_name <- colnames(obj[["deg_df"]])[4]
 
-        case_go_res <- enrich.go.case@compareClusterResult
-        control_go_res <- enrich.go.control@compareClusterResult
+          group1_go_res <- enrich.go.group1@compareClusterResult
+          group2_go_res <- enrich.go.group2@compareClusterResult
 
-        case_go_res <- case_go_res[order(case_go_res$pvalue),]
-        control_go_res <- control_go_res[order(control_go_res$pvalue),]
+          group1_go_res <- group1_go_res[order(group1_go_res$pvalue),]
+          group2_go_res <- group2_go_res[order(group2_go_res$pvalue),]
 
-        case_go_res$group <- g1_name
-        control_go_res$group <- g2_name
+          group1_go_res$group <- g1_name
+          group2_go_res$group <- g2_name
 
-        dat <- rbind(case_go_res, control_go_res)
-        dat$group <- factor(dat$group, levels = c(g1_name, g2_name))
-        dat$pvalue10 <- -log10(dat$pvalue)
-        dat <- dat[order(dat$pvalue10, decreasing = TRUE),]
+          dat <- rbind(group1_go_res, group2_go_res)
+          dat$group <- factor(dat$group, levels = c(g1_name, g2_name))
+          dat$pvalue10 <- -log10(dat$pvalue)
+          dat <- dat[order(dat$pvalue10, decreasing = TRUE),]
 
-        dat$Description <- stringr::str_wrap(dat$Description, width = 40)
-        dat$Description <- factor(dat$Description, levels = unique(dat$Description))
+          dat$Description <- stringr::str_wrap(dat$Description, width = 40)
+          dat$Description <- factor(dat$Description, levels = unique(dat$Description))
 
-        obj[["df_deg_go_enrichment"]] <- dat
+          obj[["df_deg_go_enrichment"]] <- dat
+        }
       }
 
 
@@ -397,65 +408,87 @@ observeEvent(input[["btn_run_deg"]], {
       ############ KEGG ############
       ##############################
       {
-        enrich.kegg.case <- run_KEGG_1_offline(
-          case_degs, 
+        enrich.kegg.group1 <- run_KEGG_1_offline(
+          group1_degs, 
           species = species, 
           pAdjustMethod = pAdjustMethod, 
           pvalueCutoff = 1, 
           qvalueCutoff = 1
         )
 
-        enrich.kegg.control <- run_KEGG_1_offline(
-          control_degs, 
+        enrich.kegg.group2 <- run_KEGG_1_offline(
+          group2_degs, 
           species = species, 
           pAdjustMethod = pAdjustMethod, 
           pvalueCutoff = 1, 
           qvalueCutoff = 1
         )
 
-        obj[["deg_kegg_res_list"]] <- list(enrich.kegg.case, enrich.kegg.control)
+        if (is.null(enrich.kegg.group1) || is.null(enrich.kegg.group2)) {
+          idx <- which(lapply(list(enrich.kegg.group1, enrich.kegg.group2), is.null) %>% unlist())
+          group_null <- group_values[idx]
+          warning_msgs <- c(
+            warning_msgs,
+            glue::glue("KEGG results of DEGs in Group {paste0(group_null, collapse=', ')} are not available.")
+          )
+          obj[["df_deg_kegg_enrichment"]] <- NULL
+        } else {
+          obj[["deg_kegg_res_list"]] <- list(enrich.kegg.group1, enrich.kegg.group2)
 
-        g1_name <- colnames(obj[["deg_df"]])[3]
-        g2_name <- colnames(obj[["deg_df"]])[4]
+          g1_name <- colnames(obj[["deg_df"]])[3]
+          g2_name <- colnames(obj[["deg_df"]])[4]
 
-        case_kegg_res <- enrich.kegg.case@result
-        control_kegg_res <- enrich.kegg.control@result
+          group1_kegg_res <- enrich.kegg.group1@result
+          group2_kegg_res <- enrich.kegg.group2@result
 
-        case_kegg_res <- case_kegg_res[order(case_kegg_res$pvalue),]
-        control_kegg_res <- control_kegg_res[order(control_kegg_res$pvalue),]
+          group1_kegg_res <- group1_kegg_res[order(group1_kegg_res$pvalue),]
+          group2_kegg_res <- group2_kegg_res[order(group2_kegg_res$pvalue),]
 
-        case_kegg_res$group <- g1_name
-        control_kegg_res$group <- g2_name
+          group1_kegg_res$group <- g1_name
+          group2_kegg_res$group <- g2_name
 
-        dat <- rbind(case_kegg_res, control_kegg_res)
-        dat$group <- factor(dat$group, levels = c(g1_name, g2_name))
-        dat$pvalue10 <- -log10(dat$pvalue)
-        dat <- dat[order(dat$pvalue10, decreasing = TRUE),]
+          dat <- rbind(group1_kegg_res, group2_kegg_res)
+          dat$group <- factor(dat$group, levels = c(g1_name, g2_name))
+          dat$pvalue10 <- -log10(dat$pvalue)
+          dat <- dat[order(dat$pvalue10, decreasing = TRUE),]
 
-        dat$Description <- stringr::str_wrap(dat$Description, width = 40)
-        dat$Description <- factor(dat$Description, levels = unique(dat$Description))
+          dat$Description <- stringr::str_wrap(dat$Description, width = 40)
+          dat$Description <- factor(dat$Description, levels = unique(dat$Description))
 
-        obj[["df_deg_kegg_enrichment"]] <- dat
-
+          obj[["df_deg_kegg_enrichment"]] <- dat
+        }
       }
-
-
     }
 
-    shinyWidgets::updateProgressBar(
-      session = session, 
-      id = "pb_deg_submit", 
-      value = 2, 
-      total = 2, 
-      title = "Finished."
-    )
+
+    if (length(warning_msgs) > 0) {
+      shiny::removeModal()
+      showModal(
+        modalDialog(
+          title = "Warning",
+          paste(warning_msgs, collapse = "\n"),
+          size = "m",
+          easyClose = FALSE,
+          fade = TRUE,
+          footer = modalButton("OK")
+        )
+      )
+    } else {
+      shinyWidgets::updateProgressBar(
+        session = session,
+        id = "pb_deg_submit",
+        value = 2,
+        total = 2,
+        title = "Finished."
+      )
+
+      Sys.sleep(1)
+      shiny::removeModal()
+    }
 
     obj[["deg_method_selected"]] <- method
     obj[["run_deg_flag"]] <- run_deg_flag
     obj[["run_Enrichment_flag"]] <- run_Enrichment_flag
-
-    Sys.sleep(2)
-    shiny::removeModal()
 
   }
 
@@ -731,7 +764,7 @@ output[["plot_deg_violin_plot"]] <- renderPlot({
       title = g
     ) + 
     theme(
-      text = element_text(family = "Arial", size = 14)
+      text = element_text(family = "sans", size = 14)
     )
 
     stat.test <- ggpubr::compare_means(
@@ -797,12 +830,27 @@ output[["plot_deg_bar_plot"]] <- renderPlot({
       data.frame(Group = factor(cond, levels = levels(df$Group)),
                  mean = mean(vals), sd = sd(vals))
     }))
-
+    
     y_top_err <- max(df_sum$mean + df_sum$sd)
     y_brk <- y_top_err * 1.10
     y_top <- y_top_err * 1.20
 
-    color_setting <- setNames(c("gray70", "darkgreen"), groupby_values)
+    if ("Case" %in% groupby_values) {
+      val <- "Case"
+      other_vals <- groupby_values[groupby_values != "Case"]
+      all_vals_ordered <- c(val, other_vals)
+      all_colors_ordered <- c("darkgreen", rep("gray70", length(other_vals)))
+      color_setting <- setNames(all_colors_ordered, all_vals_ordered)
+    } else if ("case" %in% groupby_values) {
+      val <- "case"
+      other_vals <- groupby_values[groupby_values != "case"]
+      all_vals_ordered <- c(val, other_vals)
+      all_colors_ordered <- c("darkgreen", rep("gray70", length(other_vals)))
+      color_setting <- setNames(all_colors_ordered, all_vals_ordered)
+    } else {
+      color_setting <- setNames(c("darkgreen", "gray70"), groupby_values)
+    }
+    
     p_i <- ggplot() +
       geom_col(data = df_sum,
                aes(x = Group, y = mean, fill = Group),
@@ -824,10 +872,12 @@ output[["plot_deg_bar_plot"]] <- renderPlot({
       theme_classic(base_size = 14) +
       theme(
         legend.position = "none", 
-        text = element_text(family = "Arial", size = 14),
+        text = element_text(family = "sans", size = 14),
         plot.title = element_text(hjust = 0.5, face = "italic"),
         axis.line = element_line(linewidth = 0.5, color = "black"),
-        axis.ticks = element_line(linewidth = 0.5, color = "black"))
+        axis.ticks = element_line(linewidth = 0.5, color = "black"), 
+        axis.title.y = element_text(margin = margin(r = 10))
+      )
 
     plotlist[[i]] <- p_i
   }
@@ -845,27 +895,27 @@ output[["plot_deg_enrichment_plot_go"]] <- renderPlot({
 
   ontology <- input[["picker_deg_enrichment_plot_go_ontology"]]
 
-  # enrich.go.case <- obj[["deg_go_res_list"]][[1]]
-  # enrich.go.control <- obj[["deg_go_res_list"]][[2]]
+  # enrich.go.group1 <- obj[["deg_go_res_list"]][[1]]
+  # enrich.go.group2 <- obj[["deg_go_res_list"]][[2]]
 
   # g1_name <- colnames(obj[["deg_df"]])[3]
   # g2_name <- colnames(obj[["deg_df"]])[4]
   # g1_name <- stringr::str_replace_all(g1_name, pattern = "_pct.1", replacement = "")
   # g2_name <- stringr::str_replace_all(g2_name, pattern = "_pct.2", replacement = "")
 
-  # case_go_res <- enrich.go.case@compareClusterResult %>% dplyr::filter(ONTOLOGY %in% ontology)
-  # control_go_res <- enrich.go.control@compareClusterResult %>% dplyr::filter(ONTOLOGY %in% ontology)
+  # group1_go_res <- enrich.go.group1@compareClusterResult %>% dplyr::filter(ONTOLOGY %in% ontology)
+  # group2_go_res <- enrich.go.group2@compareClusterResult %>% dplyr::filter(ONTOLOGY %in% ontology)
 
-  # case_go_res <- case_go_res[order(case_go_res$pvalue),]
-  # control_go_res <- control_go_res[order(control_go_res$pvalue),]
+  # group1_go_res <- group1_go_res[order(group1_go_res$pvalue),]
+  # group2_go_res <- group2_go_res[order(group2_go_res$pvalue),]
 
-  # case_go_res <- head(case_go_res, 8)
-  # case_go_res$group = g1_name
+  # group1_go_res <- head(group1_go_res, 8)
+  # group1_go_res$group = g1_name
 
-  # control_go_res <- head(control_go_res, 8)
-  # control_go_res$group = g2_name
+  # group2_go_res <- head(group2_go_res, 8)
+  # group2_go_res$group = g2_name
 
-  # dat <- rbind(case_go_res, control_go_res)
+  # dat <- rbind(group1_go_res, group2_go_res)
   # dat$group <- factor(dat$group, levels = c(g1_name, g2_name))
   # dat$pvalue10 <- -log10(dat$pvalue)
   # dat <- dat[order(dat$pvalue10, decreasing = TRUE),]
@@ -886,7 +936,7 @@ output[["plot_deg_enrichment_plot_go"]] <- renderPlot({
   p <- plot_GO_2(
     go_res = dat, 
     go_type = ontology, 
-    n_term_to_show = 8, 
+    n_term_to_show = 5, 
     axis_text_size = 16, 
     group1_name = g1_name, 
     group2_name = g2_name, 
@@ -902,27 +952,27 @@ output[["plot_deg_enrichment_plot_go"]] <- renderPlot({
 output[["plot_deg_enrichment_plot_kegg"]] <- renderPlot({
   shiny::req(obj[["df_deg_kegg_enrichment"]])
 
-  # enrich.kegg.case <- obj[["deg_kegg_res_list"]][[1]]
-  # enrich.kegg.control <- obj[["deg_kegg_res_list"]][[2]]
+  # enrich.kegg.group1 <- obj[["deg_kegg_res_list"]][[1]]
+  # enrich.kegg.group2 <- obj[["deg_kegg_res_list"]][[2]]
 
   # g1_name <- colnames(obj[["deg_df"]])[3]
   # g2_name <- colnames(obj[["deg_df"]])[4]
   # g1_name <- stringr::str_replace_all(g1_name, pattern = "_pct.1", replacement = "")
   # g2_name <- stringr::str_replace_all(g2_name, pattern = "_pct.2", replacement = "")
 
-  # case_kegg_res <- enrich.kegg.case@result
-  # control_kegg_res <- enrich.kegg.control@result
+  # group1_kegg_res <- enrich.kegg.group1@result
+  # group2_kegg_res <- enrich.kegg.group2@result
 
-  # case_kegg_res <- case_kegg_res[order(case_kegg_res$pvalue),]
-  # control_kegg_res <- control_kegg_res[order(control_kegg_res$pvalue),]
+  # group1_kegg_res <- group1_kegg_res[order(group1_kegg_res$pvalue),]
+  # group2_kegg_res <- group2_kegg_res[order(group2_kegg_res$pvalue),]
 
-  # case_kegg_res <- head(case_kegg_res, 8)
-  # case_kegg_res$group = g1_name
+  # group1_kegg_res <- head(group1_kegg_res, 8)
+  # group1_kegg_res$group = g1_name
 
-  # control_kegg_res <- head(control_kegg_res, 8)
-  # control_kegg_res$group = g2_name
+  # group2_kegg_res <- head(group2_kegg_res, 8)
+  # group2_kegg_res$group = g2_name
 
-  # dat <- rbind(case_kegg_res, control_kegg_res)
+  # dat <- rbind(group1_kegg_res, group2_kegg_res)
   # dat$group <- factor(dat$group, levels = c(g1_name, g2_name))
   # dat$pvalue10 <- -log10(dat$pvalue)
   # dat <- dat[order(dat$pvalue10, decreasing = TRUE),]
@@ -941,7 +991,7 @@ output[["plot_deg_enrichment_plot_kegg"]] <- renderPlot({
 
   p <- plot_KEGG_2(
     kegg_res = dat, 
-    n_term_to_show = 8, 
+    n_term_to_show = 5, 
     axis_text_size = 16, 
     group1_name = g1_name, 
     group2_name = g2_name, 
@@ -980,17 +1030,29 @@ observeEvent(input[["btn_download_deg_plot"]], {
     p <- obj[["plot_object_deg_bar_plot"]]
     file_name <- "deg_barplot"
   } else if (input[["radiobutton_type_of_deg_plot"]] == "Enrichment Plot") {
-    p <- obj[["plot_object_deg_enrichment_plot_go"]]
-    if (input[["picker_deg_enrichment_plot_go_ontology"]] == "BP") {
-      file_name <- "deg_enrichment_plot_go_bp"
-    } else if (input[["picker_deg_enrichment_plot_go_ontology"]] == "MF") {
-      file_name <- "deg_enrichment_plot_go_mf"
-    } else if (input[["picker_deg_enrichment_plot_go_ontology"]] == "CC") {
-      file_name <- "deg_enrichment_plot_go_cc"
+    if (input[["picker_deg_enrichment_plot_database"]] == "GO") {
+      p <- obj[["plot_object_deg_enrichment_plot_go"]]
+      if (input[["picker_deg_enrichment_plot_go_ontology"]] == "BP") {
+        file_name <- "deg_enrichment_plot_go_bp"
+      } else if (input[["picker_deg_enrichment_plot_go_ontology"]] == "MF") {
+        file_name <- "deg_enrichment_plot_go_mf"
+      } else if (input[["picker_deg_enrichment_plot_go_ontology"]] == "CC") {
+        file_name <- "deg_enrichment_plot_go_cc"
+      }
+    } else if (input[["picker_deg_enrichment_plot_database"]] == "KEGG") {
+      p <- obj[["plot_object_deg_enrichment_plot_kegg"]]
+      file_name <- "deg_enrichment_plot_kegg"
     }
+    
   }
   
   file_format <- input[["radiobutton_deg_plot_file_format"]]
+
+  if (file_format == ".pdf") {
+    device <- cairo_pdf
+  } else {
+    device <- NULL
+  }
 
   file_name <- paste0(file_name, file_format)
   file_path <- file.path(figure_dir, file_name)
@@ -1001,7 +1063,7 @@ observeEvent(input[["btn_download_deg_plot"]], {
     height = input[["deg_plot_height"]],
     width = input[["deg_plot_width"]], 
     dpi = input[["deg_plot_dpi"]] %>% as.numeric(), 
-    device = cairo_pdf
+    device = device
   )
   # dev.off()
   

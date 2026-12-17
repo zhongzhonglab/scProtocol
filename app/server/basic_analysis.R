@@ -1,11 +1,11 @@
 cellranger_job <- reactiveValues(
   running = FALSE,
-  pid = NULL,             # setsid 会话首进程 PID
-  status_file = NULL,     # 后台脚本写入的进度文件
+  pid = NULL,             # Setsid session first process PID
+  status_file = NULL,     # Progress file written by background script
   log_file = NULL,
-  processed_dir = NULL,   # 完成后供 load_data_dir 使用的 10x 目录
+  processed_dir = NULL,   # 10x directory for load_data_dir after completion.
   out_dir = NULL,
-  message = "",           # 侧边栏当前显示文字
+  message = "",           # The sidebar currently displays text.
   error = NULL
 )
 
@@ -22,7 +22,7 @@ update_cell_metadata_db <- function(so) {
   
   meta <- so@meta.data
   
-  # 处理重复列名（大小写不敏感）
+  # Handling duplicate column names (case insensitive)
   col_names_orig <- colnames(meta)
   col_names_lower <- tolower(col_names_orig)
   if (any(duplicated(col_names_lower))) {
@@ -46,12 +46,12 @@ update_cell_metadata_db <- function(so) {
   }
   meta <- tibble::rownames_to_column(meta, var = "id")
   
-  # 分批写入（覆盖）
+  # Batch write (overwrite)
   by <- 10000
   if (nrow(meta) < by) {
     dbWriteTable(db_pool, "cell_metadata", meta, overwrite = TRUE)
   } else {
-    # 分批写入，先删除旧表再逐批追加
+    # Write in batches, first delete the old table and then append it in batches.
     dbRemoveTable(db_pool, "cell_metadata", fail_if_missing = FALSE)
     for (i in seq(1, nrow(meta), by = by)) {
       dbWriteTable(
@@ -67,31 +67,22 @@ update_cell_metadata_db <- function(so) {
 }
 
 
-
-# # 同步 so_filter 的元数据（使与 so_raw 一致）
-# sync_filter_metadata <- function() {
-#   if (!is.null(obj$so_raw) && !is.null(obj$so_filter)) {
-#   	m1 <- obj[["so_raw"]]@meta.data
-#   	m2 <- obj[["so_filter"]]@meta.data
-#     common_cells <- intersect(rownames(m1), rownames(m2))
-#     m1 <- m1[common_cells, , drop = FALSE]
-#     m2 <- m2[common_cells, , drop = FALSE]
-#     m <- cbind(m1, m2[, setdiff(colnames(m2), colnames(m1))])
-#     obj$so_filter@meta.data <- m
-#   }
-# }
-
-
-# 同步 so_raw 的元数据（使与 so_filter 一致）
+# Synchronize the metadata of so_raw (make it consistent with so_filter)
 sync_raw_metadata <- function() {
-  if (!is.null(obj$so_raw) && !is.null(obj$so_filter)) {
-    m1 <- obj[["so_raw"]]@meta.data
+  if (!is.null(obj[["so_raw"]]) && !is.null(obj[["so_filter"]])) {
+  	so_raw <- obj[["so_raw"]]
+    m1 <- so_raw@meta.data
     m2 <- obj[["so_filter"]]@meta.data
     common_cells <- intersect(rownames(m1), rownames(m2))
     m1 <- m1[common_cells, , drop = FALSE]
     m2 <- m2[common_cells, , drop = FALSE]
-    m <- cbind(m1, m2[, setdiff(colnames(m2), colnames(m1))])
-    obj[["so_raw"]]@meta.data <- m
+    m2 <- m2 %>% dplyr::select(setdiff(colnames(m2), colnames(m1)))
+    m <- cbind(m1, m2)
+
+    so_raw <- so_raw[, common_cells]
+    so_raw@meta.data <- m
+    obj[["so_raw"]] <- so_raw
+    rm(so_raw)
   }
 }
 
@@ -207,6 +198,9 @@ observeEvent(input[["btn_fastq_directory"]], {
 	# If FASTQ is detected, the cellranger count process is called first.
 	if (has_fastq) {
 		cellranger_ref <- cellranger_ref_path()
+		cores_selected <- input[["slider_cores_cellranger"]]
+    ram_selected <- input[["slider_ram_cellranger"]]
+    ram_available <- format(ps::ps_system_memory()$avail / 1024^3, digits = 4) %>% as.numeric()
 
 		if (is.null(cellranger_ref) ||
       length(cellranger_ref) == 0 ||
@@ -224,6 +218,22 @@ observeEvent(input[["btn_fastq_directory"]], {
 		  )
 		  return()
 		}
+
+		# Check selected RAM
+		if (ram_selected >= ram_available) {
+			showModal(
+		    modalDialog(
+		      title = "Error", 
+		      glue::glue("Requested memory ({ram_selected}GB) exceeds available system memory ({ram_available}GB). Please reduce the memory allocation or free up resources."), 
+		      size = "m", 
+		      easyClose = FALSE, 
+		      fade = TRUE, 
+		      footer = modalButton("OK")
+		    )
+		  )
+		  return()
+		}
+
 
 		# Create the cellranger output root directory
 		cellranger_outdir <- file.path(app_dir, "cellranger_output", basename(path))
@@ -272,8 +282,6 @@ observeEvent(input[["btn_fastq_directory"]], {
 		), script_path)
 
 		# Start in the background with setsid and return immediately (without blocking the UI)
-    cores_selected <- input[["slider_cores_cellranger"]]
-    ram_selected <- input[["slider_ram_cellranger"]]
 		launch_cmd <- sprintf(
 		  "setsid bash %s %s %s %s %s %s %s %s > %s 2>&1 & echo $!",
 		  shQuote(script_path), shQuote(status_file), shQuote(cellranger_ref),
@@ -308,7 +316,7 @@ observeEvent(input[["btn_fastq_directory"]], {
 	    )
 	  )
 
-
+		initinalize_obj(obj)
 	} else {
 		# showNotification("No FASTQ found", type="warning")
 		showModal(
@@ -416,16 +424,18 @@ import_data_dir <- function(path) {
   	session = session, 
   	id = "pb_load_data_dir", 
   	value = n, 
+  	total = n, 
   	title = "Finished."
   )
 
 	Sys.sleep(1)
 	shiny::removeModal()
-
-  update_cell_metadata_db(obj[["so_raw"]])
+  
 	obj[["input_data_path"]] <- path
 	obj[["species"]] <- res$species
 	obj[["so_raw"]] <- res$seurat_object
+	update_cell_metadata_db(obj[["so_raw"]])
+
   cellranger_job$message <- "Finished loading data."
 }
 
@@ -523,6 +533,7 @@ observeEvent(input[["btn_directory"]], {
 	obj[["so_raw"]] <- res$seurat_object
 
 	update_cell_metadata_db(obj[["so_raw"]])
+	initinalize_obj(obj)
 }, ignoreInit = TRUE)
 
 
@@ -615,6 +626,27 @@ observeEvent(input[["btn_file"]], {
 		  )
 		  return()
 		}
+	} else if (file_extension == "rds") {
+		obj[["so_raw"]] <- tryCatch({
+			readRDS(path)
+		}, error = function(e) {
+			return(e$message)
+		})
+		if (class(obj[["so_raw"]]) == "character") {
+			Sys.sleep(0.5)
+			shiny::removeModal()
+			showModal(
+		    modalDialog(
+		      title="Error", 
+		      obj[["so_raw"]], 
+		      size = "m", 
+		      easyClose = FALSE, 
+		      fade = TRUE, 
+		      footer = modalButton("OK")
+		    )
+		  )
+		  return()
+		}
 	} else if (file_extension == "h5ad") {
 		obj[["so_raw"]] <- tryCatch({
 			read_h5ad(path)
@@ -648,7 +680,7 @@ observeEvent(input[["btn_file"]], {
 			showModal(
 		    modalDialog(
 		      title="Error", 
-		      obj[["so_raw"]], 
+		      counts, 
 		      size = "m", 
 		      easyClose = FALSE, 
 		      fade = TRUE, 
@@ -693,6 +725,8 @@ observeEvent(input[["btn_file"]], {
   }
 
 	update_cell_metadata_db(obj[["so_raw"]])
+
+	initinalize_obj(obj)
 
 	obj[["input_data_path"]] <- path
 	obj[["species"]] <- determine_species(rownames(obj[["so_raw"]]))
@@ -767,6 +801,8 @@ observeEvent(input[["btn_save"]], {
 		qs::qsave(so, file = path)
 	} else if (file_extension == "RData") {
 		save(so, file = path)
+	} else if (file_extension == "rds") {
+		saveRDS(so, file = path)
 	} else if (file_extension == "h5ad") {
 		res <- tryCatch({
 	  	save_h5ad(so, file = path)
@@ -774,7 +810,7 @@ observeEvent(input[["btn_save"]], {
 	  	return(e$message)
 	  })
 
-		if (class(res) == "character") {
+		if ("anndata.AnnData" %in% class(res) == FALSE) {
 			Sys.sleep(0.5)
 			shiny::removeModal()
 			showModal(
@@ -787,6 +823,7 @@ observeEvent(input[["btn_save"]], {
 		      footer = modalButton("OK")
 		    )
 		  )
+		  rm(res)
 		  return()
 		}
 	}
@@ -837,11 +874,29 @@ observeEvent(input[["link_load_cell_metadata"]], {
 
   df <- shinyFiles::parseFilePaths(volumes, input[["link_load_cell_metadata"]])
   path <- df$datapath
+  file_extension <- tools::file_ext(path)
 
   old_meta <- so_raw@meta.data
   all_cells <- rownames(old_meta)
 
-  new_meta <- read.table(path, header = TRUE)
+  if (file_extension == "txt") {
+  	new_meta <- read.table(path, header = TRUE)
+  } else if (file_extension == "csv") {
+  	new_meta <- read.csv(path, header = TRUE)
+  } else {
+  	showModal(
+	    modalDialog(
+	      title="Error", 
+	      "Please import .txt or .csv file.", 
+	      size = "m", 
+	      easyClose = FALSE, 
+	      fade = TRUE, 
+	      footer = modalButton("OK")
+	    )
+	  )
+	  return()
+  }
+  
 
   cell_name_key <- find_barcode_column(new_meta)
 
@@ -850,19 +905,15 @@ observeEvent(input[["link_load_cell_metadata"]], {
     new_meta <- new_meta[, setdiff(colnames(new_meta), cell_name_key), drop = FALSE]
   }
 
-  # Keep only the cells in the file that match so_raw (discard the extra cells in the file).
-  new_meta <- new_meta[rownames(new_meta) %in% all_cells, , drop = FALSE]
+  common_cells <- intersect(all_cells, rownames(new_meta))
+	old_meta <- old_meta[common_cells, ]
+	new_meta <- new_meta[common_cells, ]
 
-  # Key step: rearrange all cells according to so_raw, and replenish NA for the missing cells.
-  new_meta_full <- new_meta[match(all_cells, rownames(new_meta)), , drop = FALSE]
-  rownames(new_meta_full) <- all_cells
-  new_meta_full[is.na(rownames(new_meta)[match(all_cells, rownames(new_meta))]), ] <- NA
+	cols_keep <- setdiff(colnames(new_meta), colnames(old_meta))
+	combind_meta <- cbind(old_meta, new_meta[, cols_keep, drop = FALSE])
 
-  # Merge: remove the same column name as the old metadata to prevent column name conflict.
-  cols_keep <- setdiff(colnames(new_meta_full), colnames(old_meta))
-  combind_meta <- cbind(old_meta, new_meta_full[, cols_keep, drop = FALSE])
-
-  so_raw@meta.data <- combind_meta
+	so_raw <- so_raw[, common_cells]
+	so_raw@meta.data <- combind_meta
 
   obj[["so_raw"]] <- so_raw
 
@@ -1108,24 +1159,30 @@ observeEvent(input[["btn_add_new_attribute_ok"]], {
 	total_old_attribute_value <- nrow(df_to_display)
 	new_attribute_value_vec <- df_to_display[, col_name]
 	annotated <- sum(nchar(new_attribute_value_vec) > 0)
+
+	if (!is.null(obj[["so_filter"]])) {
+		so <- obj[["so_filter"]]
+	} else {
+		so <- obj[["so_raw"]]
+	}
 	
 	if (annotated == total_old_attribute_value && total_old_attribute_value > 0) {
-
-    so_raw <- obj[["so_raw"]]
-    meta <- so_raw@meta.data
+    meta <- so@meta.data
     key_old_attribute <- rv_picker_old_attribute()
     old_attribute_value_vec <- meta[, key_old_attribute] %>% as.character()
     idx <- match(old_attribute_value_vec, df_to_display[, key_old_attribute])
     meta[, col_name] <- new_attribute_value_vec[idx]
-    so_raw@meta.data <- meta
+    so@meta.data <- meta
 
-    obj[["so_raw"]] <- so_raw
+    if (!is.null(obj[["so_filter"]])) {
+			obj[["so_filter"]] <- so
+		} else {
+			obj[["so_raw"]] <- so
+		}
 
-    update_cell_metadata_db(obj[["so_raw"]])
+    update_cell_metadata_db(so)
     sync_raw_metadata()
-
-
-    rm(so_raw)
+    rm(so)
     rm(meta)
     showNotification(
     	"Finished.", 
@@ -1155,13 +1212,53 @@ observe({
 
 	so <- obj[["so_raw"]]
 
+	if (is.null(obj[["species"]])) {
+		species <- determine_species(obj[["species"]])
+	} else {
+		species <- obj[["species"]]
+	}
+
+	if (species %in% c("Human", "human")) {
+    mitochondrial_gene_pattern <- "^MT-"
+  } else if (species %in% c("Mouse", "mouse")) {
+    mitochondrial_gene_pattern <- "^mt-"
+  }
+
 	#### save original qc info
 	so$orig_nCount_RNA    <- so$nCount_RNA
   so$orig_nFeature_RNA  <- so$nFeature_RNA
+
+  #### save mitochondrial genes qc info
+  mt_attribute <- find_elements(c("percent.mt", "percent_mito"), colnames(so@meta.data))
+  if (length(mt_attribute) == 0) {
+  	so[["percent.mt"]] <- Seurat::PercentageFeatureSet(so, pattern = mitochondrial_gene_pattern)
+  }
   so$orig_percent_mito  <- so$percent.mt
 
   # Save the total number of original cells of each sample (assign the original total number of all cells of the sample to each row of the sample)
   sample_attribute <- find_elements(SAMPLE_KEYWORD, table = colnames(so@meta.data), exclude_pattern_vec = c("Type", toupper("Type"), tolower("Type")))
+  if (length(sample_attribute) > 0) {
+  	if ("orig.ident" %in% sample_attribute) {
+  		sample_attribute <- "orig.ident"
+		} else {
+			sample_attribute <- sample_attribute[1]
+		}
+  } else {
+  	Sys.sleep(0.5)
+		shiny::removeModal()
+		showModal(
+	    modalDialog(
+	      title="Error", 
+	      "Can not find sample attribution in Seurat object. Please check your data.", 
+	      size = "m", 
+	      easyClose = FALSE, 
+	      fade = TRUE, 
+	      footer = modalButton("OK")
+	    )
+	  )
+	  return()
+  }
+  
   cell_counts <- table(so@meta.data[[sample_attribute]])
   so$orig_cell_count <- as.numeric(cell_counts[as.character(so@meta.data[[sample_attribute]])])
 
@@ -1258,7 +1355,13 @@ observe({
 		hover = TRUE, 
 		bordered = TRUE, {
 			sample_attribute <- find_elements(SAMPLE_KEYWORD, table = colnames(obj[["so_raw"]]@meta.data), exclude_pattern_vec = c("Type", toupper("Type"), tolower("Type")))
-			n_sample <- obj[["so_raw"]]@meta.data[, sample_attribute] %>% unique() %>% length()
+			if (length(sample_attribute) > 0) {
+				sample_attribute <- sample_attribute[1]
+				n_sample <- obj[["so_raw"]]@meta.data[, sample_attribute] %>% unique() %>% length()
+			} else {
+				n_sample <- NA
+			}
+			
 			n_cell <- ncol(obj[["so_raw"]])
 			n_gene <- nrow(obj[["so_raw"]])
 			df <- data.frame(
@@ -1443,13 +1546,35 @@ observe({
         count_mat <- so_raw[["RNA"]]@layers$counts
         seurat_version <- "V5"
       } else {
-        so <- so_raw
         count_mat <- so_raw[["RNA"]]@counts
         seurat_version <- "V4"
       }
 			
 		  cells <- so_raw@meta.data
-		  cells[, "expressed_genes"] <- colSums(count_mat > 0)
+
+		  tmp <- tryCatch({colSums(count_mat > 0)}, 
+		  	error = function(e) {
+				return(e$message)
+			})
+
+			if (class(tmp) == "character") {
+				Sys.sleep(0.5)
+				shiny::removeModal()
+				showModal(
+			    modalDialog(
+			      title="Error", 
+			      tmp, 
+			      size = "m", 
+			      easyClose = FALSE, 
+			      fade = TRUE, 
+			      footer = modalButton("OK")
+			    )
+			  )
+			  return()
+			}
+
+		  cells[, "expressed_genes"] <- tmp
+		  rm(tmp)
 
 		  
 		  #####################
@@ -1492,48 +1617,17 @@ observe({
 		  }
 			genes_to_keep <- rownames(so_raw)[v >= num_expressed_cells]
 
-      # v4
-      # count_mat <- so_raw[["RNA"]]@counts
-      # v5
-      # so_tmp <- SeuratObject::JoinLayers(so_raw)
-      # count_mat <- so_tmp[["RNA"]]@layers$counts
-      # rm(so_tmp)
-
-      # if (class(count_mat) %in% c("RenameDims", "IterableMatrix")) {
-		  #   res <- BPCells::matrix_stats(count_mat, row_stats="nonzero", col_stats = NULL)
-		  #   v <- res$row_stats["nonzero", ]
-		  # } else {
-		  # 	v <- Matrix::rowSums(count_mat != 0)
-		  # }
-      # genes <- tibble(
-      #   gene = rownames(so_raw),
-      #   count = Matrix::rowSums(count_mat),
-      #   cells = v
-      # )
-      # genes_filtered <- genes %>% dplyr::filter(cells >= num_expressed_cells)
-      # genes_to_keep <- genes_filtered %>% dplyr::pull(gene)
-
 	    coef_of_mad <- input$coef_of_mad
 		  min_nCount <- input$min_nCount
 		  min_nFeature <- input$min_nFeature
 
 		  nCount_attribute <- find_elements(pattern_vec=c("nCounts_RNA", "nCount_RNA"), table = colnames(cells))[1]
-		  # median_nCount <- median(cells[, nCount_attribute])
-		  # mad_nCount <- mad(cells[, nCount_attribute])
 
 		  nFeature_attribute <- find_elements(pattern_vec=c("nFeaturess_RNA", "nFeatures_RNA", "nFeature_RNA"), table = colnames(cells))[1]
-		  # median_nFeature <- median(cells[, nFeature_attribute])
-		  # mad_nFeature <- mad(cells[, nFeature_attribute])
 
 		  percent_mt_attribute <- find_elements(pattern_vec=c("percent_mito", "percent.mt"), table = colnames(cells))[1]
-		  # median_percent_MT <- median(cells[, percent_mt_attribute])
-		  # mad_percent_MT <- mad(cells[, percent_mt_attribute])
 
-		  # thresholds_nCount <- c(min_nCount, median_nCount + coef_of_mad*mad_nCount)
-		  # thresholds_nFeature <- c(min_nFeature, median_nFeature + coef_of_mad*mad_nFeature)
-		  # thresholds_percent_mt <- c(min_percent_mt, median_percent_MT + coef_of_mad*mad_percent_MT)
-
-		  # 按样本分别过滤
+		  # Filter by sample
 		  so_list <- list()
 	    sample_vec <- gtools::mixedsort(unique(cells[, sample_attribute]))
 	    for (i in 1:length(sample_vec)) {
@@ -1542,7 +1636,7 @@ observe({
 
 	    	print(glue::glue("#Cells of {sample_vec[i]} (before QC): {nrow(cells_sample)}"))
 
-	    	# 动态列名 + 样本内阈值
+	    	# Dynamic column name + in-sample threshold
 			  nCount_col <- nCount_attribute
 			  nFeature_col <- nFeature_attribute
 			  mt_col <- percent_mt_attribute
@@ -1582,7 +1676,10 @@ observe({
         so_filter <- merge(so_list[[1]], so_list[2:length(so_list)])
       }
 	    
-
+	    if (get_seurat_version(so_filter) == "V5") {
+	    	so_filter <- SeuratObject::JoinLayers(so_filter)
+	    }
+      
 
 	    # ###### qc stat table #####
 		  stats_table <- get_qc_stats(so_raw, so_filter, group.by = sample_attribute)
@@ -1612,7 +1709,7 @@ observe({
 
 		  so_filter <- Seurat::NormalizeData(
 		  	so_filter, 
-		  	normalization.method = input[["picker_normalization_methods"]], 
+		  	normalization.method = "LogNormalize", 
 		  	scale.factor = input[["scale_factor"]] %>% as.numeric())
 
 
@@ -1731,7 +1828,7 @@ observe({
 	# outputOptions(output, "ui_qc", suspendWhenHidden = FALSE)
 
 
-	# 计算 sample attribute 选项的响应式表达式
+	# Calculate the responsive expression of the sample attribute option.
 	sample_attributes_for_qc_plot <- reactive({
 	  if (is.null(obj[["so_qc"]])) {
 	    return(character(0))
@@ -1791,7 +1888,7 @@ observe({
 	output[["dt_qc_result"]] <- DT::renderDataTable({
 		shiny::req(obj[["df_qc_stat"]])
 		df <- obj[["df_qc_stat"]]
-	  dbl_cols  <- names(df)[sapply(df, is.double)]    # 浮点列
+	  dbl_cols  <- names(df)[sapply(df, is.double)]    # double column
 	  DT::datatable(df, extensions = 'Buttons',
 	                options = list(pageLength = 15, dom = 'Bfrtip', buttons = c('csv', 'excel')))
 	    # DT::formatSignif(columns = dbl_cols, digits = 3)
@@ -1803,6 +1900,12 @@ observe({
 	  file_name <- "qc_plot"
 	  file_format <- input[["radiobutton_qc_plot_file_format"]]
 
+	  if (file_format == ".pdf") {
+	    device <- cairo_pdf
+	  } else {
+	    device <- NULL
+	  }
+
 	  file_name <- paste0(file_name, file_format)
 	  file_path <- file.path(figure_dir, file_name)
 
@@ -1812,7 +1915,7 @@ observe({
 	    height = input[["qc_plot_height"]],
 	    width = input[["qc_plot_width"]], 
 	    dpi = input[["qc_plot_dpi"]] %>% as.numeric(), 
-	    device = cairo_pdf
+	    device = device
 	  )
 	  # dev.off()
 	  
@@ -1919,11 +2022,11 @@ observe({
 						      the y-axis indicates the amount of variance each component explains. The 
 						      <em>elbow</em> (inflection point) marks the threshold beyond which additional PCs 
 						      contribute only marginal gains in variance. You should select the number of PCs 
-						      <em>up to</em> this elbow (e.g., via the <code>dims</code> parameter in 
-						      <code>RunUMAP</code>, <code>RunTSNE</code>, or <code>FindNeighbors</code>) to include 
-						      the majority of biological signal while minimizing noise. Including too few PCs risks 
-						      losing meaningful structure, whereas retaining too many may introduce technical noise 
-						      and obscure true cell-type relationships.
+						      <em>up to</em> this elbow for downstream analyses such as UMAP/tSNE, integration, and 
+						      clustering (e.g., via the <code>dims</code> parameter in <code>RunUMAP</code>, <code>
+						      RunTSNE</code>, <code>RunHarmony</code> or <code>FindNeighbors</code>) to include the majority of biological 
+						      signal while minimizing noise. Including too few PCs risks losing meaningful structure, 
+						      whereas retaining too many may introduce technical noise and obscure true cell-type relationships.
 						    ")
 						  )
 			      )
@@ -2036,10 +2139,29 @@ observe({
 	    	title = glue::glue("Finding variable features...")
 	    )
 
-	  	so_filter <- Seurat::FindVariableFeatures(
+	  	so_filter <- tryCatch({Seurat::FindVariableFeatures(
 	  		so_filter, 
 	  		selection.method = input[["picker_find_variable_features_method"]], 
 	  		nfeatures = input[["num_variable_features"]] %>% as.numeric())
+	    }, error = function(e) {
+				return(e$message)
+			})
+
+			if (class(so_filter) == "character") {
+				Sys.sleep(0.5)
+				shiny::removeModal()
+				showModal(
+			    modalDialog(
+			      title="Error", 
+			      so_filter, 
+			      size = "m", 
+			      easyClose = FALSE, 
+			      fade = TRUE, 
+			      footer = modalButton("OK")
+			    )
+			  )
+			  return()
+			}
 
 	  	# -------------------------------------- Cell Cycle Scoring ------------------------------- #
       if (input[["checkbox_run_cellcyclescoring"]]) {
@@ -2061,6 +2183,9 @@ observe({
           g2m_genes <- cc.genes$g2m.genes
         }
         so_filter <- Seurat::CellCycleScoring(so_filter, s.features = s_genes, g2m.features = g2m_genes, set.ident = FALSE)
+        vars.to.regress <- c("S.Score", "G2M.Score")
+      } else {
+      	vars.to.regress <- NULL
       }
 	  	
 
@@ -2075,7 +2200,7 @@ observe({
 	    	title = glue::glue("Scaling data...")
 	    )
 
-	    so_filter <- Seurat::ScaleData(so_filter, vars.to.regress = c("S.Score", "G2M.Score"), features = Seurat::VariableFeatures(so_filter))
+	    so_filter <- Seurat::ScaleData(so_filter, vars.to.regress = vars.to.regress, features = Seurat::VariableFeatures(so_filter))
 	    # so_filter <- ScaleData(so_filter, features = VariableFeatures(so_filter))
 
 
@@ -2094,6 +2219,7 @@ observe({
 	    	features = Seurat::VariableFeatures(object = so_filter), 
 	    	npcs = input[["num_pcs"]] %>% as.numeric())
 
+	    obj[["num_pcs"]] <- input[["num_pcs"]] %>% as.numeric()
 
 	    shinyWidgets::updateProgressBar(
 	    	session = session, 
@@ -2121,18 +2247,22 @@ observe({
 #####################################################
 {
 	output[["slider_ndr_num_dims"]] <- renderUI({
-		shiny::req(input[["num_pcs"]])
-		npcs <- as.numeric(input[["num_pcs"]])
+		shiny::req(
+			obj[["so_filter"]], 
+			"pca" %in% Seurat::Reductions(obj[["so_filter"]])
+		)
+		npcs <- ncol(obj[["so_filter"]]@reductions$pca@cell.embeddings)
 		sliderInput(
       inputId = "num_dims_ndr",
-      label = "Use top x dimensions as input features:",
+      label = "Use top x PCs as input features:",
       min = 5,
       max = npcs,
-      value = min(20, npcs), 
+      value = min(30, npcs), 
       step = 1
     )
 	})
 	outputOptions(output, "slider_ndr_num_dims", suspendWhenHidden = FALSE)
+
 
   observeEvent(input[["btn_run_nonlinear_dimensional_reduction"]], {
   	run_ndr_flag <- FALSE
@@ -2191,8 +2321,8 @@ observe({
 		    modalDialog(
 		      shinyWidgets::progressBar(
 		        id = "pb_nonlinear_dimensional_reduction", 
-		        value = 0, 
-		        total = 4, 
+		        value = 1, 
+		        total = 3, 
 		        title = "Starting to perform dimensional reduction...", 
 		        display_pct = TRUE
 		      ), 
@@ -2207,8 +2337,8 @@ observe({
 	    shinyWidgets::updateProgressBar(
 	    	session = session, 
 	    	id = "pb_nonlinear_dimensional_reduction", 
-	    	value = 4, 
-	    	total = 5, 
+	    	value = 2, 
+	    	total = 3, 
 	    	title = glue::glue("Running {ndr}...")
 	    )
 
@@ -2236,8 +2366,8 @@ observe({
 	    shinyWidgets::updateProgressBar(
 	    	session = session, 
 	    	id = "pb_nonlinear_dimensional_reduction", 
-	    	value = 5, 
-	    	total = 5, 
+	    	value = 3, 
+	    	total = 3, 
 	    	title = "Finished."
 	    )
 	    
@@ -2276,6 +2406,52 @@ observe({
 ##### Data Integration #####
 ############################
 {
+
+	# Evaluates a reactive expression for attribute (cell subset) options
+	harmony_covariates_show_choices <- reactive({
+	  if (is.null(obj[["so_filter"]])) {
+	    return(character(0))
+	  } else {
+	    # print(colnames(obj[["so_filter"]]@meta.data))
+	    return(getCellGroupNames(obj[["so_filter"]]) %>% sort())
+	  }
+
+	})
+
+
+	observeEvent(harmony_covariates_show_choices(), {
+	  choices <- harmony_covariates_show_choices()
+	  
+	  if (length(choices) == 0) {
+	    updateSelectInput(
+	      session, 
+	      "picker_covariates_for_harmony",
+	      choices = character(0), 
+	      selected = "")
+	    
+	    return()
+	  }
+	  
+	  key_sample <- find_elements(
+	  	SAMPLE_KEYWORD, 
+	  	table = colnames(obj[["so_filter"]]@meta.data), 
+	  	exclude_pattern_vec = c("Type", toupper("Type"), tolower("Type")))[1]
+	  if (is.null(key_sample) || length(key_sample) == 0) {
+	  	selected_attr <- choices[1]
+	  } else {
+	  	selected_attr <- key_sample
+	  }
+	  
+	  # Update attribute drop-down box
+	  updateSelectInput(
+	    session, 
+	    "picker_covariates_for_harmony",
+	    choices = choices, 
+	    selected = selected_attr)
+	  
+	}, priority = 0)
+
+
 	observeEvent(input[["btn_check_batch_effect"]], {
 		if (is.null(obj[["so_raw"]]) && is.null(obj[["so_filter"]])) {
   		showModal(
@@ -2362,9 +2538,6 @@ observe({
 			  )
 			}
   	}
-
-  	
-		
 	})
 
 	output[["plot_cell_dimplot_for_batch_effect"]] <- renderPlot({
@@ -2380,9 +2553,26 @@ observe({
 	})
 
 
+	output[["ui_num_pcs_for_harmony"]] <- renderUI({
+		shiny::req(
+			obj[["so_filter"]], 
+			"pca" %in% Seurat::Reductions(obj[["so_filter"]])
+		)
+		npcs <- ncol(obj[["so_filter"]]@reductions$pca@cell.embeddings)
+		sliderInput(
+      inputId = "num_pcs_harmony",
+      label = "Use top x PCs as input features:",
+      min = 5,
+      max = npcs,
+      value = min(30, npcs), 
+      step = 1
+    )
+	})
+
 
 	observeEvent(input[["btn_run_data_integration"]], {
 		run_data_integration_flag <- FALSE
+
   	if (is.null(obj[["so_raw"]]) && is.null(obj[["so_filter"]])) {
   		showModal(
 		    modalDialog(
@@ -2420,6 +2610,7 @@ observe({
 			layer_vec <- methods::slotNames(obj[["so_filter"]][["RNA"]])
 		}
 
+		ndr_names <- find_umap_tsne_name(names(obj[["so_filter"]]@reductions))
   	if (!is.null(obj[["so_filter"]])) {
   		if (any(grepl("data", layer_vec)) == FALSE) { # no data layer
   			showModal(
@@ -2451,7 +2642,7 @@ observe({
   	}
 
 
-  	if (is.null(obj[["nonlinear_dimensional_reduction_selected"]])) {
+  	if (length(ndr_names) == 0) {
   		run_data_integration_flag <- FALSE
 			showModal(
 		    modalDialog(
@@ -2467,44 +2658,79 @@ observe({
 		}
 
   	if (run_data_integration_flag) {
+  		covariates <- input[["picker_covariates_for_harmony"]]
+
+  		if (is.null(covariates) || length(covariates) == 0) {
+  			showModal(
+			    modalDialog(
+			      title="Error", 
+			      "Please select covariates that harmony will remove its effect.", 
+			      size = "m", 
+			      easyClose = FALSE, 
+			      fade = TRUE, 
+			      footer = modalButton("OK")
+			    )
+			  )
+			  return()
+  		}
+
   		showModal(
 		    modalDialog(
 		      shinyWidgets::progressBar(
 		        id = "pb_data_integration", 
-		        value = 0, 
-		        total = 2, 
-		        title = "Starting to perform data integration...", 
+		        value = 1, 
+		        total = 3, 
+		        title = "Perform data integration...", 
 		        display_pct = TRUE
 		      ), 
 		      # footer = actionButton("btn_load_data_comfirm", "OK", class = "btn-sm", disabled = TRUE)
 		      footer = NULL
 		    )
 		  )
-  		so_filter <- obj[["so_filter"]]
-			key_sample <- find_elements(SAMPLE_KEYWORD, table = colnames(so_filter@meta.data), exclude_pattern_vec = c("Type", toupper("Type"), tolower("Type")))[1]
-			so_filter <- harmony:::RunHarmony.Seurat(
-		    object = so_filter,
-		    group.by.vars = key_sample,
-		    reduction.use = "pca", 
-		    dims.use = NULL,
-		    reduction.save = "harmony",
-		    project.dim = TRUE)
 
+  		so_filter <- obj[["so_filter"]]
+			# key_sample <- find_elements(SAMPLE_KEYWORD, table = colnames(so_filter@meta.data), exclude_pattern_vec = c("Type", toupper("Type"), tolower("Type")))[1]
+			so_filter <- tryCatch({harmony:::RunHarmony.Seurat(
+		    object = so_filter,
+		    group.by.vars = covariates,
+		    reduction.use = "pca", 
+		    dims.use = 1:as.numeric(input[["num_pcs_harmony"]]),
+		    reduction.save = "harmony",
+		    project.dim = TRUE)}, error = function(e) {
+				return(e$message)
+			})
+			if (class(so_filter) == "character") {
+				Sys.sleep(0.5)
+				shiny::removeModal()
+				showModal(
+			    modalDialog(
+			      title="Error", 
+			      so_filter, 
+			      size = "m", 
+			      easyClose = FALSE, 
+			      fade = TRUE, 
+			      footer = modalButton("OK")
+			    )
+			  )
+			  return()
+			}
 
 			ndr <- obj[["nonlinear_dimensional_reduction_selected"]]
 			shinyWidgets::updateProgressBar(
 				session = session, 
         id = "pb_data_integration", 
-        value = 1, 
-        total = 2, 
-        title = glue::glue("Running {ndr}...")
+        value = 2, 
+        total = 3, 
+        title = glue::glue("Running {ndr} in harmony latent space...")
       )
+
+      d <- min(obj[["num_dims_selected_ndr"]], ncol(so_filter@reductions$harmony@cell.embeddings))
       if (tolower(ndr) == "tsne") {
       	so_filter <- Seurat::RunTSNE(
 	        so_filter,
 	        reduction.name = glue::glue('tsne_harmony'),
 	        reduction = glue::glue('harmony'),
-	        dims = 1:obj[["num_dims_selected_ndr"]],
+	        dims = 1:d,
 	        n.components = 2
 	      )
       } else if (tolower(ndr) == "umap") {
@@ -2512,7 +2738,7 @@ observe({
 	        so_filter,
 	        reduction.name = glue::glue('umap_harmony'),
 	        reduction = glue::glue('harmony'),
-	        dims = 1:obj[["num_dims_selected_ndr"]],
+	        dims = 1:d,
 	        n.components = 2
 	      )
       }
@@ -2521,8 +2747,8 @@ observe({
 			shinyWidgets::updateProgressBar(
 	    	session = session, 
 	    	id = "pb_data_integration", 
-	    	value = 2, 
-	    	total = 2, 
+	    	value = 3, 
+	    	total = 3, 
 	    	title = "Finished."
 	    )
 
@@ -2555,14 +2781,25 @@ observe({
 ###########################
 {
 	output[["slider_clustering_num_dims"]] <- renderUI({
-		shiny::req(input[["num_pcs"]])
-		npcs <- as.numeric(input[["num_pcs"]])
+		shiny::req(
+			obj[["so_filter"]], 
+			"pca" %in% Seurat::Reductions(obj[["so_filter"]]) || "PCA" %in% Seurat::Reductions(obj[["so_filter"]])
+		)
+
+		if (input[["picker_reduction_method_for_clustering"]] == "pca") {
+			ndims <- ncol(obj[["so_filter"]]@reductions$pca@cell.embeddings)
+		} else if (input[["picker_reduction_method_for_clustering"]] == "harmony") {
+			ndims <- ncol(obj[["so_filter"]]@reductions$harmony@cell.embeddings)
+		} else {
+			ndims <- 100
+		}
+		
 		sliderInput(
       inputId = "num_dims_clustering",
-      label = "Use top x dimensions as input features:",
+      label = "Use top x dimensions (PCA or harmony latent space) as input features:",
       min = 5,
-      max = npcs,
-      value = min(20, npcs), 
+      max = ndims,
+      value = min(30, ndims), 
       step = 1
     )
 	})
@@ -2584,7 +2821,7 @@ observe({
     }
   })
   
-  # 当 reduction_choices 变化时，更新 selectInput 的选项，但保留用户当前选择
+  # When reduction_choices changes, the options of selectInput are updated, but the user's current selection is retained.
   observeEvent(reduction_choices(), {
     new_choices <- reduction_choices()
 
@@ -2595,26 +2832,26 @@ observe({
 	    return()
 	  }
 
-	  # 获取用户当前选中的值
+	  # Gets the value currently selected by the user.
 	  current_selected <- input[["picker_reduction_method_for_clustering"]]
 
-	  # 决定新的选中值
+	  # Decide the new selected value.
 	  if (!is.null(current_selected) && current_selected %in% new_choices) {
-	    # 用户上次选中的值仍然有效 → 保留
+	    # The value selected by the user last time is still valid → Keep.
 	    selected_value <- current_selected
 	  } else {
-	    # 上次选中的值无效（或首次加载） → 默认选第一个
+	    # The last selected value is invalid (or loaded for the first time) → the first one is selected by default.
 	    selected_value <- new_choices[1]
 	  }
 	  
-	  # Update drop-down box：只改变 choices 和 selected，不重建整个控件
+	  # Update drop-down box：Change only choices and selected, and do not rebuild the entire control.
 	  updateSelectInput(
 	  	session, 
 	  	"picker_reduction_method_for_clustering",
 	    choices = new_choices, 
 	    selected = selected_value)
 
-  }, ignoreNULL = FALSE)  # 即使返回 NULL 也触发
+  }, ignoreNULL = FALSE)  # Triggered even if NULL is returned.
 
 
   # Calculate the responsive expression of the attribute option
@@ -2910,16 +3147,21 @@ observe({
 		shiny::req(obj[["so_filter"]])
 		shiny::req(all(!(c("pca", "PCA") %in% names(obj[["so_filter"]]@reductions))) == FALSE)
 
-		if (grepl("_res\\.", input[["picker_cell_dimplot_attribute_for_clustering"]]) & !grepl("celltype", input[["picker_cell_dimplot_attribute_for_clustering"]])) {
-			first_idx <- 0
-		} else if (input[["picker_cell_dimplot_attribute_for_clustering"]] == "seurat_clusters") {
-			first_idx <- 0
+		attribute_selected <- input[["picker_cell_dimplot_attribute_for_clustering"]]
+
+		if (grepl("celltype", attribute_selected) == FALSE) {
+			if (grepl("_res\\.", attribute_selected) && min(as.numeric(obj[["so_filter"]]@meta.data[, attribute_selected])) == 0) {
+				first_idx <- 0
+			} else {
+				first_idx <- 1
+			}
 		} else {
 			first_idx <- 1
 		}
+
 		p <- myCellDimPlot(
       so = obj[["so_filter"]], 
-      group = input[["picker_cell_dimplot_attribute_for_clustering"]], 
+      group = attribute_selected, 
       reduction = input[["picker_reduction_method_for_clustering_show"]], 
       legend_text_size = input[["cell_dimplot_clustering_legend_text_size"]], 
       group_colors = NULL, 
@@ -2935,19 +3177,23 @@ observe({
 	  file_name <- "cell_dimplot"
 	  file_format <- input[["radiobutton_cell_dimplot_clustering_file_format"]]
 
+	  if (file_format == ".pdf") {
+	    device <- cairo_pdf
+	  } else {
+	    device <- NULL
+	  }
+
 	  # Create figure file
 	  file_name <- paste0(file_name, file_format)
 	  file_path <- file.path(figure_dir, file_name)
-	  
-	  # 生成PDF
-	  # pdf(pdf_file)
+
 	  ggsave(
 	    file_path,
 	    p,
 	    height = input[["cell_dimplot_clustering_height"]],
 	    width = input[["cell_dimplot_clustering_width"]], 
 	    dpi = input[["cell_dimplot_clustering_dpi"]] %>% as.numeric(), 
-	    device = cairo_pdf
+	    device = device
 	  )
 	  # dev.off()
 	  
@@ -3220,34 +3466,62 @@ observe({
 		    Seurat::Idents(so_filter) <- cluster_ident
 
 		    ################### Debug #####################
+		    if (get_seurat_version(so_filter) == "V5") {
+		    	so_filter <- SeuratObject::JoinLayers(so_filter)
+		    }
+		    
 		    tmp <- so_filter
 		    tmp@commands[["NormalizeData.RNA"]] <- NULL
-		    final_markers_df <- myFindAllMarkers(
-		    	so = tmp, 
-		    	idents = cluster_ident, 
-		    	method = input[["picker_find_markers_method"]], 
-		    	n_markers_each_cluster = as.numeric(input[["num_markers_per_cluster"]])
-		    )
+		    final_markers_df <- tryCatch({
+		    	myFindAllMarkers(
+			    	so = tmp, 
+			    	idents = cluster_ident, 
+			    	method = input[["picker_find_markers_method"]], 
+			    	n_markers_each_cluster = as.numeric(input[["num_markers_per_cluster"]])
+			    )
+		    }, error = function(e) {
+			  	return(e$message)
+			  })
 		    rm(tmp)
+
+				if (class(final_markers_df) == "character") {
+					Sys.sleep(0.5)
+					shiny::removeModal()
+					showModal(
+				    modalDialog(
+				      title="Error", 
+				      final_markers_df, 
+				      size = "m", 
+				      easyClose = FALSE, 
+				      fade = TRUE, 
+				      footer = modalButton("OK")
+				    )
+				  )
+				  return()
+				}
 
 			  final_markers_df$cluster <- factor(final_markers_df$cluster, levels = gtools::mixedsort(unique(final_markers_df$cluster)))
 			  so_filter@misc$marker[[input[["picker_find_markers_method"]]]][[cluster_ident]] <- final_markers_df
 
 			  obj[["df_markers_list"]][[cluster_ident]] <- final_markers_df
 			  obj[["so_filter"]] <- so_filter
-			  
 			}
 
-		  df_to_display <- final_markers_df %>% 
-			  dplyr::select(c("cluster", "gene")) %>% 
-			  dplyr::group_by(cluster) %>% 
-			  dplyr::slice_head(n = 10) %>% 
-			  dplyr::summarise(`Marker Genes` = paste(gene, collapse = ", ")) %>% 
-			  dplyr::ungroup() %>% 
-			  as.data.frame()
-			col_name <- glue::glue("celltype_manual_{cluster_ident}")
-			df_to_display[[col_name]] <- ""
-			obj[["df_cluster_markers_celltype"]] <- df_to_display
+
+
+		  # df_to_display <- final_markers_df %>% 
+			#   dplyr::select(c("cluster", "gene")) %>% 
+			#   dplyr::group_by(cluster) %>% 
+			#   dplyr::slice_head(n = 10) %>% 
+			#   dplyr::summarise(`Marker Genes` = paste(gene, collapse = ", ")) %>% 
+			#   dplyr::ungroup() %>% 
+			#   as.data.frame()
+			# col_name <- glue::glue("celltype_manual_{cluster_ident}")
+			# df_to_display[[col_name]] <- ""
+			# obj[["df_cluster_markers_celltype"]] <- df_to_display
+
+
+
 
 			shinyWidgets::updateProgressBar(
 		  	session = session, 
@@ -3309,7 +3583,7 @@ observe({
 	  shiny::req(obj[["df_markers_list"]][[cluster_ident]])
 	  df <- obj[["df_markers_list"]][[cluster_ident]]
 	  dbl_cols  <- names(df)[sapply(df, is.double)]    # find double column
-	  DT::datatable(df, filter = "top", extensions = 'Buttons',
+	  DT::datatable(df, filter = "top",
 	                options = list(dom = 'Bfrtip')) %>%
 	    DT::formatSignif(columns = dbl_cols, digits = 3)
 	})
@@ -3319,6 +3593,12 @@ observe({
 		p <- obj[["plot_object_marker_dotplot"]]
 		file_name <- "marker_dotplot"
     file_format <- input[["radiobutton_markers_file_format"]]
+
+    if (file_format == ".pdf") {
+	    device <- cairo_pdf
+	  } else {
+	    device <- NULL
+	  }
 
 	  # Create figure file
 	  file_name <- paste0(file_name, file_format)
@@ -3330,7 +3610,7 @@ observe({
 	    height = input[["markers_height"]],
 	    width = input[["markers_width"]], 
 	    dpi = input[["markers_dpi"]] %>% as.numeric(), 
-	    device = cairo_pdf
+	    device = device
 	  )
 	  # dev.off()
 	  
@@ -3357,24 +3637,33 @@ observe({
 	  resource_path <- "temp_download"
 	  output_dir <- file.path(app_dir, resource_path); dir.create(output_dir, showWarnings = FALSE)
 	  addResourcePath(resource_path, output_dir)
+	  output_file <- file.path(output_dir, "markers.xlsx")
 
 	  if (file_format == ".csv") {
 	  	output_file <- file.path(output_dir, "markers.csv")
 	  	write.csv(df, file = output_file)
 	  } else if (file_format == ".xlsx") {
-	  	df$cluster <- factor(as.character(df$cluster), levels = gtools::mixedsort(as.character(df$cluster) %>% unique()))
-			df_list <- split(df, f = df$cluster)
-			output_file <- file.path(output_dir, "markers.xlsx")
+	  	cluster_vec <- gtools::mixedsort(as.character(df$cluster) %>% unique())
 
-			# export as Excel file
-			openxlsx::write.xlsx(
-			  x = df_list, 
-			  file = output_file, 
-			  keepNA = TRUE
-			)
+	  	if (any(nchar(cluster_vec) > 31)) {
+	  		openxlsx::write.xlsx(
+				  x = df,
+				  file = output_file,
+				  keepNA = TRUE
+				)
+  		} else {
+  			df$cluster <- factor(as.character(df$cluster), levels = cluster_vec)
+				df_list <- split(df, f = df$cluster)
+				
+				# export as Excel file
+				openxlsx::write.xlsx(
+				  x = df_list, 
+				  file = output_file, 
+				  keepNA = TRUE
+				)
+  		}
 	  }
 
-	  
 	  shinyjs::runjs(sprintf("window.open('%s', '_blank');", file.path(resource_path, basename(output_file))))
 	})
 
@@ -3469,7 +3758,7 @@ observe({
   		showModal(
 		    modalDialog(
 		      title="Error", 
-		      "Please run finding markers first.", 
+		      glue::glue("The marker result of selected attribute ({attribute_annotated}) was not found. Please check."), 
 		      size = "m", 
 		      easyClose = FALSE, 
 		      fade = TRUE, 
@@ -3480,8 +3769,8 @@ observe({
   	} 
 
   	# # 初始化obj[["df_cluster_markers_celltype"]]
-  	# if (is.null(obj[["df_cluster_markers_celltype"]])) {
-  	# 	print("debug 2")
+  	# if (length(obj[["df_cluster_markers_celltype"]]) == 0 || is.null(obj[["df_cluster_markers_celltype"]][["manual"]])) {
+  	# 	# print("debug 2")
 
   	# 	final_markers_df <- obj[["df_markers_list"]][[attribute_annotated]]
 		# 	df_to_display <- final_markers_df %>% 
@@ -3493,8 +3782,8 @@ observe({
 	  # 	  as.data.frame()
 	  # 	# col_name <- input[["text_new_column_manual_annotation"]]
 	  # 	df_to_display[[col_name]] <- ""
-	  # 	obj[["df_cluster_markers_celltype"]] <- df_to_display
-	  # 	print(df_to_display)
+	  # 	obj[["df_cluster_markers_celltype"]][["manual"]] <- df_to_display
+	  # 	# print(df_to_display)
   	# }
   	
   	final_markers_df <- obj[["df_markers_list"]][[attribute_annotated]]
@@ -3507,7 +3796,7 @@ observe({
   	  as.data.frame()
   	# col_name <- input[["text_new_column_manual_annotation"]]
   	df_to_display[[col_name]] <- ""
-  	obj[["df_cluster_markers_celltype"]] <- df_to_display
+  	obj[["df_cluster_markers_celltype"]][["manual"]] <- df_to_display
 
   	showModal(
 	    modalDialog(
@@ -3517,8 +3806,10 @@ observe({
 	          label = "Please fill in the name of the new column:", 
 	          value = rv_text_input_2()
 	        ), 
-	    		rhandsontable::rHandsontableOutput("hot")
+	    		rhandsontable::rHandsontableOutput("hot", width = "100%")
 	    	), 
+	    	width = "90%", 
+	    	# style = "width: 90%; max-width: 2400px;", 
 	      # size = "l", 
 	      # title = tags$p("Please enter cell type in ", tags$code(glue::glue("celltype_manual_{input[['picker_cell_attribute_for_annotation']]}")), " column."), 
 	      title = tags$p("Please enter cell types."), 
@@ -3537,11 +3828,11 @@ observe({
 
   output[["hot"]] <- rhandsontable::renderRHandsontable({
   	shiny::req(
-  		obj[["df_cluster_markers_celltype"]], 
+  		obj[["df_cluster_markers_celltype"]][["manual"]], 
   		nchar(input[["text_new_column_manual_annotation"]]) > 0
   	)
 
-  	df_to_display <- obj[["df_cluster_markers_celltype"]]
+  	df_to_display <- obj[["df_cluster_markers_celltype"]][["manual"]]
 
   	# print("debug 2")
   	# cat("\n")
@@ -3550,7 +3841,7 @@ observe({
   	col_name <- input[["text_new_column_manual_annotation"]]
   	colnames(df_to_display)[ncol(df_to_display)] <- col_name
 
-  	# 创建rhandsontable对象，允许cell_type列编辑
+  	# Create rhandsontable object, allowing editing of cell_type column.
     rhandsontable::rhandsontable(
     	df_to_display, 
     	width = "100%", 
@@ -3575,25 +3866,25 @@ observe({
   })
 
 
-  # 监听表格编辑事件，同步到obj[["df_cluster_markers_celltype"]]
+  # Listen for table editing events and synchronize to obj[["df_cluster_markers_celltype"]][["manual"]]
   observeEvent(input[["hot"]], {
     shiny::req(
-    	obj[["df_cluster_markers_celltype"]], 
+    	obj[["df_cluster_markers_celltype"]][["manual"]], 
     	input[["hot"]], 
     	input[["text_new_column_manual_annotation"]]
     )
 
-    # 获取编辑后的表格数据
+    # Get the edited table data
     edited_data <- rhandsontable::hot_to_r(input[["hot"]])
 
-    df_to_display <- obj[["df_cluster_markers_celltype"]]
+    df_to_display <- obj[["df_cluster_markers_celltype"]][["manual"]]
 
     col_name <- input[["text_new_column_manual_annotation"]]
 
     colnames(edited_data)[ncol(edited_data)] <- col_name
     colnames(df_to_display)[ncol(df_to_display)] <- col_name
 
-    # 按cluster匹配更新cell_type（假设cluster唯一）
+    # Update cell_type by cluster matching (assuming the cluster is unique).
     if (!is.null(edited_data) && nrow(edited_data) == nrow(df_to_display)) {
       if (col_name %in% colnames(edited_data)) {
         for (i in 1:nrow(df_to_display)) {
@@ -3606,19 +3897,19 @@ observe({
       }
     }
 
-    obj[["df_cluster_markers_celltype"]] <- df_to_display
+    obj[["df_cluster_markers_celltype"]][["manual"]] <- df_to_display
 
   })
 
 
   observeEvent(input[["btn_manual_annotation_reset"]], {
-  	shiny::req(obj[["df_cluster_markers_celltype"]])
+  	shiny::req(obj[["df_cluster_markers_celltype"]][["manual"]])
 
   	# col_name <- glue::glue("celltype_manual_{input[['picker_cell_attribute_for_annotation']]}")
-  	df_to_display <- obj[["df_cluster_markers_celltype"]]
+  	df_to_display <- obj[["df_cluster_markers_celltype"]][["manual"]]
   	# colnames(df_to_display)[ncol(df_to_display)] <- col_name
   	df_to_display[, ncol(df_to_display)] <- rep("", nrow(df_to_display))
-  	obj[["df_cluster_markers_celltype"]] <- df_to_display
+  	obj[["df_cluster_markers_celltype"]][["manual"]] <- df_to_display
 
   })
 
@@ -3626,7 +3917,7 @@ observe({
   # Monitor whether it is complete, and if it is complete, update the celltype information into seurat object.
   observeEvent(input[["btn_manual_annotation_ok"]], {
   	shiny::removeModal()
-  	shiny::req(obj[["df_cluster_markers_celltype"]], input[["text_new_column_manual_annotation"]])
+  	shiny::req(obj[["df_cluster_markers_celltype"]][["manual"]], input[["text_new_column_manual_annotation"]])
 
   	col_name <- input[["text_new_column_manual_annotation"]]
 
@@ -3639,8 +3930,8 @@ observe({
   	}
 
 
-  	total_clusters <- nrow(obj[["df_cluster_markers_celltype"]])
-  	celltype_vec <- obj[["df_cluster_markers_celltype"]][, col_name]
+  	total_clusters <- nrow(obj[["df_cluster_markers_celltype"]][["manual"]])
+  	celltype_vec <- obj[["df_cluster_markers_celltype"]][["manual"]][, col_name]
   	annotated <- sum(nchar(celltype_vec) > 0)
   	if (annotated == total_clusters && total_clusters > 0) {
 
@@ -3661,7 +3952,7 @@ observe({
       meta <- so_filter@meta.data
       key_cluster <- input[['picker_cell_attribute_for_annotation']]
       cluster_vec <- meta[, key_cluster] %>% as.character()
-      idx <- match(cluster_vec, obj[["df_cluster_markers_celltype"]][, "cluster"])
+      idx <- match(cluster_vec, obj[["df_cluster_markers_celltype"]][["manual"]][, "cluster"])
       meta[, col_name] <- celltype_vec[idx]
       so_filter@meta.data <- meta
 
@@ -3817,7 +4108,7 @@ observe({
 
 
 	  	# ======================== Run LLM ===================== #
-	  	if (llm %in% c("gemini-2.5-flash", "doubao-seed-1-6-250615")) {
+	  	if (llm %in% llm_no_need_api_key) {
 	  		annotations <- try(my_deepcellseek_celltype(
 				  marker_df = final_markers_df,
 				  tissuename = tissue_name,  # Providing tissue context is important
@@ -3827,6 +4118,8 @@ observe({
 				))
 	  	} else {
 	  		if (nchar(input[["text_api_key"]]) == 0) {
+	  			Sys.sleep(0.5)
+	  			shiny::removeModal()
 		  		showModal(
 				    modalDialog(
 				      title="Error", 
@@ -3840,11 +4133,11 @@ observe({
 				  return()
 		  	}
 
-		  	if (LLM_info_list[[llm]][["Provider"]] == "DeepSeek") {
+		  	if (.my_map_model_to_deepcellseek(llm)[["provider"]] == "DeepSeek") {
 		  		Sys.setenv(DEEPSEEK_API_KEY = input[["text_api_key"]])
-		  	} else if (LLM_info_list[[llm]][["Provider"]] == "Kimi") {
+		  	} else if (.my_map_model_to_deepcellseek(llm)[["provider"]] == "Kimi") {
 		  		Sys.setenv(KIMI_API_KEY = input[["text_api_key"]])
-		  	} else if (LLM_info_list[[llm]][["Provider"]] == "Doubao") {
+		  	} else if (.my_map_model_to_deepcellseek(llm)[["provider"]] == "DouBao") {
 		  		Sys.setenv(DOUBAO_API_KEY = input[["text_api_key"]])
 		  	}
 	  		
@@ -3875,9 +4168,19 @@ observe({
 			  return()
 			}
 
-	  	col_name <- glue::glue("celltype_{LLM_info_list[[llm]][['label']]}_{input[['picker_cell_attribute_for_annotation']]}")
-			df_cluster_markers_celltype <- data.frame(cluster=names(annotations), y=annotations)
-			colnames(df_cluster_markers_celltype)[2] <- col_name
+			df_cluster_markers_celltype <- final_markers_df %>% 
+	  	  dplyr::select(c("cluster", "gene")) %>% 
+	  	  dplyr::group_by(cluster) %>% 
+	  	  dplyr::slice_head(n = 10) %>% 
+	  	  dplyr::summarise(`Marker Genes` = paste(gene, collapse = ", ")) %>% 
+	  	  dplyr::ungroup() %>% 
+	  	  as.data.frame()
+
+	  	col_name <- glue::glue("celltype_{.my_map_model_to_deepcellseek(llm)[['modelName']]}_{input[['picker_cell_attribute_for_annotation']]}")
+			tmp_df <- data.frame(cluster=names(annotations), y=annotations)
+			# colnames(df_cluster_markers_celltype)[2] <- col_name
+			df_cluster_markers_celltype[, col_name] <- tmp_df[, "y"][match(df_cluster_markers_celltype[, "cluster"], tmp_df[, "cluster"])]
+			rm(tmp_df)
 			
 			
 			meta <- so_filter@meta.data
@@ -3900,36 +4203,28 @@ observe({
       Seurat::Idents(so_filter) <- col_name
       tmp <- so_filter
       tmp@commands[["NormalizeData.RNA"]] <- NULL
-      final_markers_df <- myFindAllMarkers(
+      celltype_markers_df <- myFindAllMarkers(
 	    	so = tmp, 
 	    	idents = col_name, 
 	    	method = input[["picker_find_markers_method"]], 
 	    	n_markers_each_cluster = as.numeric(input[["num_markers_per_cluster"]])
 	    )
 	    rm(tmp)
-			# cosg_res <- my_cosg(
-		  #   so_filter, 
-		  #   groups="all", 
-		  #   assay="RNA", 
-		  #   layer="data", 
-		  #   mu=1, 
-		  #   n_genes_user=10)
+			
+		  celltype_markers_df$cluster <- factor(celltype_markers_df$cluster, levels = gtools::mixedsort(unique(celltype_markers_df$cluster)))
+		  so_filter@misc$marker[[input[["picker_find_markers_method"]]]][[col_name]] <- celltype_markers_df
+		  obj[["df_markers_list"]][[col_name]] <- celltype_markers_df
 
-		  # final_markers_df <- data.frame()
-		  # for (ct in colnames(cosg_res$scores)) {
-		  #   cosg_ct_scores_df <- data.frame(
-		  #     gene = cosg_res$names[, ct], 
-		  #     cosgScore = round(cosg_res$scores[, ct], 3), 
-		  #     cluster = ct
-		  #   )
-		  #   rownames(cosg_ct_scores_df) <- NULL
-		  #   cosg_ct_scores_df <- cosg_ct_scores_df %>%
-		  #     dplyr::mutate(rank_in_cluster = 1:nrow(cosg_ct_scores_df))
-		  #   final_markers_df <- rbind(final_markers_df, cosg_ct_scores_df)
-		  # }
-		  final_markers_df$cluster <- factor(final_markers_df$cluster, levels = gtools::mixedsort(unique(final_markers_df$cluster)))
-		  so_filter@misc$marker[[input[["picker_find_markers_method"]]]][[col_name]] <- final_markers_df
-		  obj[["df_markers_list"]][[col_name]] <- final_markers_df
+		  df_to_display <- celltype_markers_df %>% 
+        dplyr::select(c("cluster", "gene")) %>% 
+        dplyr::group_by(cluster) %>% 
+        dplyr::slice_head(n = 10) %>% 
+        dplyr::summarise(`Marker Genes` = paste(gene, collapse = ", ")) %>% 
+        dplyr::ungroup() %>% 
+        as.data.frame()
+
+      # df_cluster_markers_celltype <- df_cluster_markers_celltype %>% 
+        # dplyr::mutate("Marker Genes" = df_to_display[, "Marker Genes"][match(df_cluster_markers_celltype[, col_name], df_to_display[, "cluster"])], .after = cluster)
 
 			shinyWidgets::updateProgressBar(
 	    	session = session, 
@@ -3944,6 +4239,8 @@ observe({
 	    shiny::removeModal()
 	  } else if (annotation_type == "Cell Subtype") {
 	  	if (nchar(parent_celltype_name) == 0) {
+	  		Sys.sleep(0.5)
+	  		shiny::removeModal()
 	  		showModal(
 			    modalDialog(
 			      title="Error", 
@@ -3966,7 +4263,7 @@ observe({
 	    )
 
       # ======================== Run LLM ===================== #
-      if (llm %in% c("gemini-2.5-flash", "doubao-seed-1-6-250615")) {
+      if (llm %in% llm_no_need_api_key) {
 		  	annotations <- try(my_deepcellseek_subcelltype(
 				  marker_df = final_markers_df,
 				  tissuename = tissue_name,  # Providing tissue context is important
@@ -3977,6 +4274,8 @@ observe({
 				))
 		  } else {
 		  	if (nchar(input[["text_api_key"]]) == 0) {
+		  		Sys.sleep(0.5)
+	  			shiny::removeModal()
 		  		showModal(
 				    modalDialog(
 				      title="Error", 
@@ -3990,11 +4289,11 @@ observe({
 				  return()
 		  	}
 
-		  	if (LLM_info_list[[llm]][["Provider"]] == "DeepSeek") {
+		  	if (.my_map_model_to_deepcellseek(llm)[["Provider"]] == "DeepSeek") {
 		  		Sys.setenv(DEEPSEEK_API_KEY = input[["text_api_key"]])
-		  	} else if (LLM_info_list[[llm]][["Provider"]] == "Kimi") {
+		  	} else if (.my_map_model_to_deepcellseek(llm)[["Provider"]] == "Kimi") {
 		  		Sys.setenv(KIMI_API_KEY = input[["text_api_key"]])
-		  	} else if (LLM_info_list[[llm]][["Provider"]] == "Doubao") {
+		  	} else if (.my_map_model_to_deepcellseek(llm)[["Provider"]] == "Doubao") {
 		  		Sys.setenv(DOUBAO_API_KEY = input[["text_api_key"]])
 		  	}
 	  		
@@ -4007,6 +4306,8 @@ observe({
 				  model = llm
 				))
 		  }
+
+		  # ====================== END Run LLM ===================== #
 
 			if (class(annotations) == "try-error") {
 				Sys.sleep(0.5)
@@ -4024,9 +4325,19 @@ observe({
 			  return()
 			}
 
-	  	col_name <- glue::glue("celltype_{LLM_info_list[[llm]][['label']]}_{input[['picker_cell_attribute_for_annotation']]}")
-			df_cluster_markers_celltype <- data.frame(cluster=names(annotations), y=annotations)
-			colnames(df_cluster_markers_celltype)[2] <- col_name
+			df_cluster_markers_celltype <- final_markers_df %>% 
+        dplyr::select(c("cluster", "gene")) %>% 
+        dplyr::group_by(cluster) %>% 
+        dplyr::slice_head(n = 10) %>% 
+        dplyr::summarise(`Marker Genes` = paste(gene, collapse = ", ")) %>% 
+        dplyr::ungroup() %>% 
+        as.data.frame()
+
+	  	col_name <- glue::glue("celltype_{.my_map_model_to_deepcellseek(llm)[['modelName']]}_{input[['picker_cell_attribute_for_annotation']]}")
+			tmp_df <- data.frame(cluster=names(annotations), y=annotations)
+			# colnames(df_cluster_markers_celltype)[2] <- col_name
+			df_cluster_markers_celltype[, col_name] <- tmp_df[, "y"][match(df_cluster_markers_celltype[, "cluster"], tmp_df[, "cluster"])]
+      rm(tmp_df)
 			
 			
 			meta <- so_filter@meta.data
@@ -4049,7 +4360,7 @@ observe({
       Seurat::Idents(so_filter) <- col_name
       tmp <- so_filter
       tmp@commands[["NormalizeData.RNA"]] <- NULL
-      final_markers_df <- myFindAllMarkers(
+      celltype_markers_df <- myFindAllMarkers(
 	    	so = tmp, 
 	    	idents = col_name, 
 	    	method = input[["picker_find_markers_method"]], 
@@ -4057,9 +4368,20 @@ observe({
 	    )
 	    rm(tmp)
 
-		  final_markers_df$cluster <- factor(final_markers_df$cluster, levels = gtools::mixedsort(unique(final_markers_df$cluster)))
-		  so_filter@misc$marker[[input[["picker_find_markers_method"]]]][[col_name]] <- final_markers_df
-		  obj[["df_markers_list"]][[col_name]] <- final_markers_df
+		  celltype_markers_df$cluster <- factor(celltype_markers_df$cluster, levels = gtools::mixedsort(unique(celltype_markers_df$cluster)))
+		  so_filter@misc$marker[[input[["picker_find_markers_method"]]]][[col_name]] <- celltype_markers_df
+		  obj[["df_markers_list"]][[col_name]] <- celltype_markers_df
+
+		  df_to_display <- celltype_markers_df %>% 
+        dplyr::select(c("cluster", "gene")) %>% 
+        dplyr::group_by(cluster) %>% 
+        dplyr::slice_head(n = 10) %>% 
+        dplyr::summarise(`Marker Genes` = paste(gene, collapse = ", ")) %>% 
+        dplyr::ungroup() %>% 
+        as.data.frame()
+      
+      # df_cluster_markers_celltype <- df_cluster_markers_celltype %>% 
+        # dplyr::mutate("Marker Genes" = df_to_display[, "Marker Genes"][match(df_cluster_markers_celltype[, col_name], df_to_display[, "cluster"])], .after = cluster)
 
 			shinyWidgets::updateProgressBar(
 	    	session = session, 
@@ -4074,13 +4396,13 @@ observe({
 	    shiny::removeModal()
 	  }
 
-	  obj[["df_cluster_markers_celltype"]] <- df_cluster_markers_celltype
+	  obj[["df_cluster_markers_celltype"]][["auto"]] <- df_cluster_markers_celltype
   })
 
 
 	output[["ui_celltype_annotation"]] <- renderUI({
 		shiny::req(
-			obj[["df_cluster_markers_celltype"]]
+			length(obj[["df_cluster_markers_celltype"]]) > 0
 		)
 
 		out <- fluidRow(
@@ -4096,44 +4418,12 @@ observe({
 				    	title = "Settings", 
 				    	width = card_sidebar_width, 
 				      tagList(
-			          checkboxInput("checkbox_gene_expression_download_figure", "Download figure", FALSE), 
-	              conditionalPanel(
-	                condition = "input.checkbox_gene_expression_download_figure == true", 
-	                tagList(
-				            sliderInput(
-				              inputId = "gene_expression_width",
-				              label = "width:",
-				              min = 1,
-				              max = 40,
-				              value = 8), 
-				            sliderInput(
-				              inputId = "gene_expression_height",
-				              label = "height:",
-				              min = 1,
-				              max = 40,
-				              value = 6), 
-				            selectizeInput(
-				              inputId = "gene_expression_dpi", 
-				              label = "dpi: ", 
-				              choices = c(150, 300, 600),
-				              selected = 300), 
-				            radioButtons(
-				              inputId = "radiobutton_gene_expression_file_format", 
-				              label = "Select the download file format:", 
-				              choices = c(".pdf", ".png", ".svg"), 
-				              inline = TRUE), 
-				            bs4Dash::tooltip(
-				              actionButton(
-				                "btn_download_gene_expression", 
-				                "Download", 
-				                icon=icon("download"), 
-				                style = "margin-bottom: 10px; width: 100%;"
-				              ), 
-				              title = "Download figure.", 
-				              placement = "right"
-				            )
-				          )
-	              )
+				      	radioButtons(
+			            inputId = "radiobutton_celltype_annotation_type", 
+			            label = NULL, 
+			            choices = c("Auto Annotation" = "auto", "Manual Annotation" = "manual"), 
+			            inline = FALSE
+			          )
 							), 
 				      position = "right", 
 				      open = TRUE, 
@@ -4150,790 +4440,13 @@ observe({
 
 
 	output[["dt_celltype_annotation_result"]] <- DT::renderDataTable({
-		shiny::req(obj[["df_cluster_markers_celltype"]])
-		df <- obj[["df_cluster_markers_celltype"]]
+		shiny::req(length(obj[["df_cluster_markers_celltype"]]) > 0)
+
+		type <- input[["radiobutton_celltype_annotation_type"]]
+		df <- obj[["df_cluster_markers_celltype"]][[type]]
+
 	  DT::datatable(df, 
 	  	extensions = 'Buttons',
-	    options = list(pageLength = 15, dom = 'Bfrtip', buttons = c('csv', 'excel')))
+	    options = list(pageLength = 100, dom = 'Bfrtip', buttons = c('csv', 'excel')))
 	})
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# output[["ui_data_preprocessing"]] <- renderUI({
-# 	out <- fluidPage(
-#     titlePanel(
-# 	    title = div(
-# 	    	"Data Preprocessing", style = "color: #2c3e50; font-weight: bold;"
-# 	    )
-# 	  ),
-#     sidebarLayout(
-# 	    sidebarPanel(
-# 	    	width = 3, 
-# 	    	h4("1.Import single-cell data.", style = "margin-top: 0;"), 
-# 	      shinyFiles::shinyDirButton(
-# 	      	"btn_directory", 
-# 	      	"Folder select", 
-# 	      	"Please select a folder"
-# 	      ),
-# 	      tags$p(),
-# 	      shinyFiles::shinyFilesButton(
-# 	      	"btn_file", 
-# 	      	"File select", 
-# 	      	"Please select an R object file", 
-# 	      	multiple = FALSE, 
-# 	      	viewtype = "detail"
-# 	      ), 
-# 	      shinyFiles::shinySaveButton(
-# 	      	"btn_save", 
-# 	      	"Save Seurat Object", 
-# 	      	"Save seurat object as...", 
-# 	      	filetype = list(qs2="qs2", qs="qs", `Hierarchical Data Format version 5` = "h5ad", `R object` = "RData"), 
-# 	      	viewtype = "icon", 
-# 	      	disabled = TRUE
-# 	      ), 
-# 	      hr(), 
-# 	      h4("2.QC and normalization.", style = "margin-top: 0;"), 
-# 	      actionButton(
-# 	      	"btn_qc_settings", 
-# 	      	"QC settings", 
-# 	      	icon=icon("gear"), 
-# 	      	style = "margin-bottom: 10px; width: 100%;"
-# 	      ), 
-# 	      conditionalPanel(
-# 	      	condition = "input.btn_qc_settings%2", 
-# 	      	tagList(
-# 	      		sliderInput(
-# 	            inputId = "min_nCount",
-# 	            label = "min_nCount:",
-# 	            min = 0,
-# 	            max = 100,
-# 	            value = 0), 
-# 	          sliderInput(
-# 	            inputId = "min_nFeature",
-# 	            label = "min_nFeature:",
-# 	            min = 0,
-# 	            max = 100,
-# 	            value = 0), 
-# 	          sliderInput(
-# 	            inputId = "min_percent_mt",
-# 	            label = "min_percent_mt:",
-# 	            min = 0,
-# 	            max = 100,
-# 	            value = 0), 
-# 	          sliderInput(
-# 	            inputId = "coef_of_mad",
-# 	            label = "Coefficient of Median Absolute Deviation:",
-# 	            min = 0,
-# 	            max = 10,
-# 	            value = 5), 
-# 	          sliderInput(
-# 	            inputId = "num_expressed_genes",
-# 	            label = "# expressed genes:",
-# 	            min = 0,
-# 	            max = 100,
-# 	            value = 0), 
-# 	          sliderInput(
-# 	            inputId = "num_expressed_cells",
-# 	            label = "# expressed cells:",
-# 	            min = 0,
-# 	            max = 100,
-# 	            value = 0)
-# 	      	)
-# 	      ), 
-# 	      actionButton(
-# 	      	"btn_normalization_settings", 
-# 	      	"Normalization settings", 
-# 	      	icon=icon("gear"), 
-# 	      	style = "margin-bottom: 10px; width: 100%;"
-# 	      ), 
-# 	      conditionalPanel(
-# 	      	condition = "input.btn_normalization_settings%2", 
-# 	      	tagList(
-# 	      		selectizeInput(
-# 	            inputId = "picker_normalization_methods", 
-# 	            label = "Select a normalization method: ", 
-# 	            choices = c("LogNormalize (Seurat)" = "LogNormalize"),
-# 	            selected = "LogNormalize (Seurat)"
-# 	          ), 
-# 	          conditionalPanel(
-# 	          	condition = "input.picker_normalization_methods == 'LogNormalize (Seurat)'", 
-# 	          	sliderInput(
-# 		            inputId = "scale_factor",
-# 		            label = "Scale factor:",
-# 		            min = 1000,
-# 		            max = 20000,
-# 		            value = 10000, 
-# 		            step = 1000
-# 		          )
-# 	          )
-# 	      	)
-# 	      ), 
-# 	      actionButton(
-# 	      	"btn_run_qc_normalization", 
-# 	      	"Run QC and Normalization", 
-# 	      	icon=icon("paper-plane"), 
-# 	      	class = "btn-success", 
-# 	      	style = "margin-bottom: 10px; width: 100%;"
-# 	      ), 
-# 	      hr(), 
-# 	      h4("3.Dimensional reduction.", style = "margin-top: 0;"), 
-# 	      actionButton(
-# 	      	"btn_dimensional_reduction_settings", 
-# 	      	"Settings", 
-# 	      	icon=icon("gear"), 
-# 	      	style = "margin-bottom: 10px; width: 100%;"
-# 	      ), 
-# 	      conditionalPanel(
-# 	      	condition = "input.btn_dimensional_reduction_settings%2", 
-# 	      	tagList(
-# 	      		selectizeInput(
-# 	            inputId = "picker_find_variable_features_method", 
-# 	            label = "Select a method to find variable features:", 
-# 	            choices = c("vst"),
-# 	            selected = "vst"
-# 	          ), 
-# 	          sliderInput(
-# 	            inputId = "num_variable_features",
-# 	            label = "Number of variable features:",
-# 	            min = 1000,
-# 	            max = 10000,
-# 	            value = 3000, 
-# 	            step = 1000
-# 	          ), 
-# 	          sliderInput(
-# 	            inputId = "num_pcs",
-# 	            label = "Number of PCs:",
-# 	            min = 5,
-# 	            max = 100,
-# 	            value = 50, 
-# 	            step = 1
-# 	          )
-# 	      	)
-# 	      ), 
-# 	      actionButton(
-# 	      	"btn_run_dimensional_reduction", 
-# 	      	"Run Dimensional Reduction", 
-# 	      	icon=icon("paper-plane"), 
-# 	      	class = "btn-success", 
-# 	      	style = "margin-bottom: 10px; width: 100%;"
-# 	      ), 
-# 	      hr(), 
-# 	      h4("4.Data integration.", style = "margin-top: 0;"), 
-# 	      actionButton(
-# 	      	"btn_run_data_integration", 
-# 	      	"Run Data Integration", 
-# 	      	icon=icon("paper-plane"), 
-# 	      	class = "btn-success", 
-# 	      	style = "margin-bottom: 10px; width: 100%;"
-# 	      )
-# 	    ),
-# 	    mainPanel(
-# 	    	tabsetPanel(
-# 	    		id = "tabs_data_preprocessing", 
-# 	    		tabPanel(
-# 	    			"QC metrics (before QC)", 
-# 	    			value = "tab_qc_metrics_before_qc", 
-# 	    			uiOutput("ui_tabPanel_qc_metrics_before_qc")
-# 	    		), 
-# 	    		tabPanel(
-# 		  			"Dimensional Reduction", 
-# 		  			value = "tab_dimensional_reduction", 
-# 		  			uiOutput("ui_tabPanel_dimensional_reduction")
-# 		  		)
-# 	    	)
-# 	    )
-# 	  )
-#   )
-
-# 	return(out)
-# })
-
-
-
-
-
-# output[["ui_main_cell_clustering_dimplot"]] <- renderUI({
-# 	shiny::req(obj[["so_filter"]])
-# 	picker_attributes <- get_attributes_picker_content(obj[["so_filter"]], CANDIDATE_GROUP_NAME)
-# 	out <- fluidRow(
-# 		column(12, 
-# 			h2("Cell DimPlot"), 
-# 		), 
-# 		column(12, 
-# 			br(), 
-# 			column(6, 
-# 				selectInput(
-#           inputId = "picker_cell_dimplot_attribute_for_clustering", 
-#           label = "Select an attribute of cells:", 
-#           choices = picker_attributes,
-#           selected = picker_attributes[[1]][1], 
-#           width = "100%"
-#         )
-# 			), 
-# 			column(6, 
-# 				selectInput(
-#           inputId = "picker_reduction_method_for_clustering_show", 
-#           label = "Reduction:", 
-#           choices = obj[["so_filter"]]@reductions %>% names(), 
-#           selected = find_umap_tsne_name(names(obj[["so_filter"]]@reductions)), 
-#           multiple=FALSE, 
-#           width = "100%"
-#         )
-# 			)
-# 		), 
-# 		column(12, 
-# 			column(2), 
-# 			column(8, 
-# 				plotOutput("plot_cell_dimplot_for_clustering")
-# 			), 
-# 			column(2)
-# 		)
-# 	)
-
-# 	return(out)
-# })
-
-
-
-# observeEvent(input[["btn_run_finding_markers"]], {
-# 	run_finding_markers_flag <- FALSE
-# 	if (is.null(obj[["so_raw"]]) && is.null(obj[["so_filter"]])) {
-# 		showModal(
-# 	    modalDialog(
-# 	      title="Error", 
-# 	      "Please import your single-cell data.", 
-# 	      size = "m", 
-# 	      easyClose = FALSE, 
-# 	      fade = TRUE, 
-# 	      footer = modalButton("OK")
-# 	    )
-# 	  )
-# 	}
-
-# 	if (!is.null(obj[["so_raw"]])) {
-# 		if (any(grepl("data", names(obj[["so_raw"]][["RNA"]]@layers))) == FALSE) { # no data layer
-# 			showModal(
-# 		    modalDialog(
-# 		      title="Error", 
-# 		      "Please run QC and Normalization.", 
-# 		      size = "m", 
-# 		      easyClose = FALSE, 
-# 		      fade = TRUE, 
-# 		      footer = modalButton("OK")
-# 		    )
-# 		  )
-# 		} else {
-# 			# obj[["so_filter"]] <- obj[["so_raw"]]
-# 		}
-# 	}
-
-# 	if (!is.null(obj[["so_filter"]])) {
-# 		if (any(grepl("data", names(obj[["so_filter"]][["RNA"]]@layers))) == FALSE) { # no data layer
-# 			showModal(
-# 		    modalDialog(
-# 		      title="Error", 
-# 		      "Please run QC and Normalization.", 
-# 		      size = "m", 
-# 		      easyClose = FALSE, 
-# 		      fade = TRUE, 
-# 		      footer = modalButton("OK")
-# 		    )
-# 		  )
-# 		} else if (all(!(c("pca", "PCA") %in% names(obj[["so_filter"]]@reductions)))) {
-# 			showModal(
-# 		    modalDialog(
-# 		      title="Error", 
-# 		      "Please run dimensional reduction.", 
-# 		      size = "m", 
-# 		      easyClose = FALSE, 
-# 		      fade = TRUE, 
-# 		      footer = modalButton("OK")
-# 		    )
-# 		  )
-# 		} else {
-# 			run_finding_markers_flag <- TRUE
-# 		}
-# 	}
-
-
-# 	if (run_finding_markers_flag) {
-# 		showModal(
-# 	    modalDialog(
-# 	      shinyWidgets::progressBar(
-# 	        id = "pb_finding_markers", 
-# 	        value = 0, 
-# 	        total = 2, 
-# 	        title = "Starting to find markers for each cluster...", 
-# 	        display_pct = TRUE
-# 	      ), 
-# 	      # footer = actionButton("btn_load_data_comfirm", "OK", class = "btn-sm", disabled = TRUE)
-# 	      footer = NULL
-# 	    )
-# 	  )
-
-# 		so_filter <- obj[["so_filter"]]
-# 		reduction <- input[["picker_reduction_method_for_clustering"]]
-# 	  resolution <- input[["resolution"]] %>% as.numeric()
-# 		cluster_ident <- glue::glue("{reduction}_res.{resolution}") %>% as.character()
-
-
-#     Seurat::Idents(so_filter) <- cluster_ident
-
-#     print(cluster_ident)
-#     print(head(so_filter@meta.data))
-
-
-#     shinyWidgets::updateProgressBar(
-#     	session = session, 
-#     	id = "pb_finding_markers", 
-#     	value = 1, 
-#     	total = 2, 
-#     	title = "Finding markers..."
-#     )
-#     cosg_res <- my_cosg(
-# 	    so_filter, 
-# 	    groups="all", 
-# 	    assay="RNA", 
-# 	    layer="data", 
-# 	    mu=1, 
-# 	    n_genes_user=input[["num_markers_per_cluster"]] %>% as.numeric())
-
-# 	  final_markers_df <- data.frame()
-# 	  for (cluster in colnames(cosg_res$scores)) {
-# 	    cosg_cluster_scores_df <- data.frame(
-# 	      gene = cosg_res$names[, cluster], 
-# 	      cosgScore = round(cosg_res$scores[, cluster], 3), 
-# 	      cluster = cluster
-# 	    ) %>% 
-# 	    dplyr::mutate(resolution = resolution)
-
-# 	    rownames(cosg_cluster_scores_df) <- NULL
-
-# 	    cosg_cluster_scores_df <- cosg_cluster_scores_df %>%
-# 	      dplyr::mutate(rank_in_cluster = 1:nrow(cosg_cluster_scores_df))
-
-# 	    final_markers_df <- rbind(final_markers_df, cosg_cluster_scores_df)
-# 	  }
-# 	  final_markers_df$cluster <- factor(final_markers_df$cluster, levels = gtools::mixedsort(unique(final_markers_df$cluster)) %>% as.numeric())
-# 	  so_filter@misc$marker[[input[["picker_find_markers_method"]]]][[reduction]] <- final_markers_df
-
-# 	  obj[["df_cluster_markers"]] <- final_markers_df
-
-#     markers <- final_markers_df %>% dplyr::group_by(cluster) %>% slice_head(n = 3) %>% as.data.frame() %>% pull(gene)
-#     p <- Seurat::DotPlot(so_filter, 
-#       features = markers, 
-#     ) + 
-#     # scale_colour_gradient2(low="blue", mid="white", high="red") + 
-#     scale_color_distiller(palette = "Spectral") + 
-#     labs(x = NULL, y = NULL) + 
-#     # coord_flip() + 
-#     RotatedAxis() + 
-#     theme(
-#       legend.position = "right", 
-#       plot.title = element_text(hjust = 0.5, face = "bold")
-#     )
-
-#     obj[["plot_object_cluster_markers"]] <- p
-
-
-#     shinyWidgets::updateProgressBar(
-#     	session = session, 
-#     	id = "pb_finding_markers", 
-#     	value = 2, 
-#     	total = 2, 
-#     	title = "Finished."
-#     )
-
-#     Sys.sleep(1)
-#     shiny::removeModal()
-
-#     obj[["so_filter"]] <- so_filter
-#     rm(so_filter)
-#   }
-# })
-
-
-
-# output[["plot_qc"]] <- renderPlot({
-# 	shiny::req(
-# 		obj[["so_raw"]], 
-# 		obj[["so_qc"]], 
-# 		input[["picker_sample_for_qc"]]
-# 	)
-
-# 	meta <- obj[["so_qc"]]@meta.data
-# 	sample_attribute <- find_elements(SAMPLE_KEYWORD, table = colnames(meta), exclude_pattern_vec = c("Type", toupper("Type"), tolower("Type")))[1]
-
-#   df_pre <- meta %>%
-#     dplyr::select(!!sym(sample_attribute), 
-#            nCount = orig_nCount_RNA, 
-#            nFeature = orig_nFeature_RNA, 
-#            percent_mito = orig_percent_mito) %>%
-#     dplyr::mutate(Status = "Pre-QC")
-  
-#   # 整理过滤后数据
-#   df_post <- meta %>%
-#     dplyr::select(!!sym(sample_attribute), 
-#            nCount = nCount_RNA, 
-#            nFeature = nFeature_RNA, 
-#            percent_mito = percent.mt) %>%
-#     dplyr::mutate(Status = "Post-QC")
-  
-#   df_plot <- dplyr::bind_rows(df_pre, df_post)
-
-#   plot_metric <- function(data, sample, metric_name, y_label) {
-#   	plotData <- data[data[, sample_attribute] == sample, ]
-#     ggplot(plotData, aes(x = !!sym(sample_attribute), y = !!sym(metric_name), fill = Status)) +
-#       geom_violin(scale = "width", trim = FALSE, 
-#                   position = position_dodge(0.9), alpha = 0.7) +
-#       geom_boxplot(width = 0.1, position = position_dodge(0.9), 
-#                    outlier.shape = NA, outlier.size = 0.3) +
-#       scale_fill_manual(values = c("Pre-QC" = "#4dafc4", "Post-QC" = "#e41a1c")) +
-#       theme_classic(base_size = 12) +
-#       labs(title = metric_name, x = "Sample", y = y_label) +
-#       theme(axis.text.x = element_text(angle = 45, hjust = 1),
-#             legend.position = "bottom",
-#             plot.title = element_text(hjust = 0.5, face = "bold"))
-#   }
-  
-#   p1 <- plot_metric(df_plot, sample = input[["picker_sample_for_qc"]], metric_name = "nCount", "nCount")
-#   p2 <- plot_metric(df_plot, sample = input[["picker_sample_for_qc"]], metric_name = "nFeature", "nFeature")
-#   p3 <- plot_metric(df_plot, sample = input[["picker_sample_for_qc"]], metric_name = "percent_mito", "Percent Mitochondrial")
-  
-#   # 将三个指标并排组合 (使用patchwork)
-#   combined_plot <- (p1 | p2 | p3) + 
-#     plot_annotation(
-#       title = "QC Metrics: Pre vs Post Filtering",
-#       theme = theme(plot.title = element_text(hjust = 0.5, size = 16, face = "bold"))
-#     )
-
-#   return(combined_plot)
-# })
-
-
-
-# #########################
-# ### QC plot before qc ###
-# #########################
-# {
-
-# 	output[["ui_qc_metrics_before_qc"]] <- renderUI({
-# 		shiny::req(obj[["so_raw"]])
-# 		choices <- find_elements(SAMPLE_KEYWORD, table = colnames(obj[["so_raw"]]@meta.data), exclude_pattern_vec = c("Type", toupper("Type"), tolower("Type")))
-# 		out <- h2("QC metrics per sample (before QC)")
-# 		out <- list(out, fluidRow(
-# 			column(12, 
-# 				plotOutput("plot_qc_metrics_before_qc")
-# 			), 
-# 			column(1, 
-# 				shinyWidgets::dropdown(
-# 					tagList(
-# 						selectizeInput(
-# 	            inputId = "picker_qc_metrics_sample_variable", 
-# 	            label = "Select an attribute referenced to samples: ", 
-# 	            choices = choices,
-# 	            selected = choices[1]), 
-# 	          selectizeInput(
-# 	            inputId = "picker_qc_metrics_sample_value", 
-# 	            label = "Select sample values to display:", 
-# 	            choices = NULL, 
-# 	            selected = NULL)
-# 					), 
-# 					size = "xs", 
-# 	        width = "300px", 
-# 	        icon = shiny::icon("gear", class = "opt"), 
-# 	        up = FALSE
-# 				)
-				
-# 			), 
-# 			column(1, 
-# 				shinyWidgets::dropdown(
-# 	        tagList(
-# 	          sliderInput(
-# 	            inputId = "qc_metrics_before_qc_width",
-# 	            label = "width:",
-# 	            min = 1,
-# 	            max = 40,
-# 	            value = 8), 
-# 	          sliderInput(
-# 	            inputId = "qc_metrics_before_qc_height",
-# 	            label = "height:",
-# 	            min = 1,
-# 	            max = 40,
-# 	            value = 6), 
-# 	          selectizeInput(
-# 	            inputId = "qc_metrics_before_qc_dpi", 
-# 	            label = "dpi: ", 
-# 	            choices = c(150, 300, 600),
-# 	            selected = 300), 
-# 	          radioButtons(
-# 	            inputId = "radiobutton_qc_metrics_before_qc_file_format", 
-# 	            label = "Select the download file format:", 
-# 	            choices = c(".pdf", ".png", ".svg"), 
-# 	            inline = TRUE), 
-# 	          bs4Dash::tooltip(
-# 	            actionButton(
-# 	            	"btn_download_qc_metrics_before_qc", 
-# 	            	"Download", 
-# 	            	icon=icon("download"), 
-# 	            	style = "margin-bottom: 10px; width: 100%;"
-# 	            ), 
-# 	            title = "Download figure.", 
-# 	            placement = "right"
-# 	          )
-# 	        ), 
-# 	        size = "xs", 
-# 	        width = "300px", 
-# 	        icon = shiny::icon("download", class = "opt"), 
-# 	        up = FALSE
-# 	      )
-# 	    )
-# 		))
-# 		return(out)
-# 	})
-
-
-# 	# observeEvent(input[["picker_qc_metrics_sample_variable"]], {
-# 	#   shiny::req(obj[["so_raw"]])
-# 	#   group_name <- input[["picker_qc_metrics_sample_variable"]]
-# 	#   choices <- unique(obj[["so_raw"]]@meta.data[, group_name])
-# 	#   print(choices)
-# 	#   updateSelectizeInput(
-# 	#     session = session, 
-# 	#     inputId = "picker_qc_metrics_sample_value",
-# 	#     # choices = NULL, 
-# 	#     choices = choices, 
-# 	#     selected = choices[1]
-# 	#   )
-# 	# })
-
-# 	observe({
-# 		shiny::req(obj[["so_raw"]])
-# 		shiny::req(input[["picker_qc_metrics_sample_variable"]])
-# 		group_name <- input[["picker_qc_metrics_sample_variable"]]
-# 	  choices <- unique(obj[["so_raw"]]@meta.data[, group_name])
-# 	  updateSelectizeInput(
-# 	    session = session, 
-# 	    inputId = "picker_qc_metrics_sample_value",
-# 	    # choices = NULL, 
-# 	    choices = choices, 
-# 	    selected = choices[1]
-# 	  )
-# 	})
-
-
-# 	output[["plot_qc_metrics_before_qc"]] <- renderPlot({
-# 	  shiny::req(
-# 	    obj[["so_raw"]], 
-# 	    input[["picker_qc_metrics_sample_variable"]], 
-# 	    input[["picker_qc_metrics_sample_value"]]
-# 	  )
-
-# 	  sample_variable <- input[["picker_qc_metrics_sample_variable"]]
-# 	  sample_value <- input[["picker_qc_metrics_sample_value"]]
-
-# 	  so_raw <- obj[["so_raw"]]
-# 	  cells <- so_raw@meta.data
-
-# 	  coef_of_mad <- input[["coef_of_mad"]]
-# 	  min_nCount <- input[["min_nCount"]]
-# 	  min_nFeature <- input[["min_nFeature"]]
-	  
-# 	  plotData <- cells[cells[, sample_variable] == sample_value, ]
-# 	  flag <- FALSE
-
-# 	  nCount_attribute <- find_elements(pattern_vec=c("nCounts_RNA", "nCount_RNA"), table = colnames(cells))[1]
-# 	  nFeature_attribute <- find_elements(pattern_vec=c("nFeaturess_RNA", "nFeatures_RNA", "nFeature_RNA"), table = colnames(cells))[1]
-# 	  percent_mt_attribute <- find_elements(pattern_vec=c("percent_mito", "percent.mt"), table = colnames(cells))[1]
-
-# 	  if (!is.na(nCount_attribute) && length(nCount_attribute) > 0) {
-# 	  	median_nCount <- median(plotData[, nCount_attribute])
-# 	    mad_nCount <- mad(plotData[, nCount_attribute])
-# 	    thresholds_nCount <- c(min_nCount, median_nCount + coef_of_mad*mad_nCount)
-
-# 	    if (class(cells[, nCount_attribute]) == "character") {
-# 		  	cells[, nCount_attribute] <- as.numeric(cells[, nCount_attribute])
-# 		  	flag <- TRUE
-# 		  }
-# 	  }
-	  
-#     if (!is.na(nFeature_attribute) && length(nFeature_attribute) > 0) {
-# 		  median_nFeature <- median(plotData[, nFeature_attribute])
-# 		  mad_nFeature <- mad(plotData[, nFeature_attribute])
-# 		  thresholds_nFeature <- c(min_nFeature, median_nFeature + coef_of_mad*mad_nFeature)
-
-# 		  if (class(cells[, nFeature_attribute]) == "character") {
-# 		  	cells[, nFeature_attribute] <- as.numeric(cells[, nFeature_attribute])
-# 		  	flag <- TRUE
-# 		  }
-# 		}
-
-# 		if (!is.na(percent_mt_attribute) && length(percent_mt_attribute) > 0) {
-# 		  median_percent_MT <- median(plotData[, percent_mt_attribute])
-# 		  mad_percent_MT <- mad(plotData[, percent_mt_attribute])
-# 		  thresholds_percent_mt <- c(median_percent_MT + coef_of_mad*mad_percent_MT)
-
-# 		  if (class(cells[, percent_mt_attribute]) == "character") {
-# 		  	cells[, percent_mt_attribute] <- as.numeric(cells[, percent_mt_attribute])
-# 		  	flag <- TRUE
-# 		  }
-# 		}
-
-
-# 	  if (flag) {
-# 	  	so_raw@meta.data <- cells
-# 	    obj[["so_raw"]] <- so_raw
-# 	  }
-	  
-	  
-	  
-	  
-
-# 	  plot_violin_nCount_before_qc <- ggplot(plotData, aes_string(x = sample_variable, y = nCount_attribute, fill = sample_variable)) + 
-# 	    geom_violin(draw_quantiles = c(0.5), scale = 'area', trim = FALSE) + 
-# 	    # geom_hline(yintercept = median_nCount, color = 'blue') +
-# 	    geom_hline(yintercept = thresholds_nCount, color = 'red') + 
-# 	    theme_bw() +
-# 	    scale_fill_manual(values = custom_colors_list$discrete) +
-# 	    scale_y_log10(labels = scales::comma) +
-# 	    labs(
-# 	      x = "Number of reads (log10-scale)", 
-# 	      y = NULL
-# 	      # title = 'Number of reads (before qc)', 
-# 	      # subtitle = 'log10-scale'
-# 	    ) +
-# 	    theme(
-# 	      # axis.title.x = element_blank(), 
-# 	      # axis.text.x = element_text(angle = 30, hjust = 1, vjust = 1), 
-# 	      axis.text.x = element_blank(), 
-# 	      panel.grid.major.x = element_blank(),
-# 	      panel.grid.minor.x = element_blank(),
-# 	      legend.position = 'none'
-# 	    )
-
-
-# 	  plot_violin_nFeature_before_qc <- ggplot(plotData, aes_string(x = sample_variable, y = nFeature_attribute, fill = sample_variable)) + 
-# 	    geom_violin(draw_quantiles = c(0.5), scale = 'area', trim = FALSE) + 
-# 	    # geom_hline(yintercept = median_nFeature, color = 'blue') +
-# 	    geom_hline(yintercept = thresholds_nFeature, color = 'red') + 
-# 	    theme_bw() +
-# 	    scale_fill_manual(values = custom_colors_list$discrete) +
-# 	    scale_y_continuous(labels = scales::comma) +
-# 	    labs(
-# 	      x = "Number of expressed genes", 
-# 	      y = NULL
-# 	      # title = 'Number of expressed genes (before qc)', 
-# 	      # subtitle = 'log10-scale'
-# 	    ) + 
-# 	    theme(
-# 	      # axis.title.x = element_blank(), 
-# 	      # axis.text.x = element_text(angle = 30, hjust = 1, vjust = 1), 
-# 	      axis.text.x = element_blank(), 
-# 	      panel.grid.major.x = element_blank(),
-# 	      panel.grid.minor.x = element_blank(),
-# 	      legend.position = 'none'
-# 	    )
-
-# 	  if (!is.na(percent_mt_attribute) && length(percent_mt_attribute) > 0) {
-# 	    plot_violin_percent_mt_before_qc <- ggplot(plotData, aes_string(x = sample_variable, y = percent_mt_attribute, fill = sample_variable)) + 
-# 	      geom_violin(draw_quantiles = c(0.5), scale = 'area', trim = FALSE) + 
-# 	      # geom_hline(yintercept = median_percent_MT, color = 'blue') +
-# 	      geom_hline(yintercept = thresholds_percent_mt, color = 'red') + 
-# 	      theme_bw() +
-# 	      scale_fill_manual(values = custom_colors_list$discrete) +
-# 	      scale_y_continuous(labels = scales::comma) +
-# 	      labs(
-# 	        x = "Percent MT transcripts", 
-# 	        y = NULL
-# 	        # title = 'Number of expressed genes (before qc)', 
-# 	        # subtitle = 'log10-scale'
-# 	      ) + 
-# 	      theme(
-# 	        # axis.title.x = element_blank(), 
-# 	        # axis.text.x = element_text(angle = 30, hjust = 1, vjust = 1), 
-# 	        axis.text.x = element_blank(), 
-# 	        panel.grid.major.x = element_blank(),
-# 	        panel.grid.minor.x = element_blank(),
-# 	        legend.position = 'none'
-# 	      )
-# 	      p <- plot_violin_nCount_before_qc + 
-# 	        plot_violin_nFeature_before_qc + 
-# 	        plot_violin_percent_mt_before_qc +
-# 	        plot_layout(ncol = 3)
-# 	      p <- p + patchwork::plot_annotation(
-# 	      	title = sample_value, 
-# 	      	theme = theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 14)))
-# 	  } else {
-# 	    p <- plot_violin_nCount_before_qc + 
-# 	      plot_violin_nFeature_before_qc + 
-# 	      plot_layout(ncol = 2)
-# 	    p <- p + patchwork::plot_annotation(
-# 	    	title = sample_value, 
-# 	    	theme = theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 14)))
-# 	  } 
-	  
-# 	  obj[["plot_object_qc_metrics_before_qc"]] <- p
-# 	  return(p)
-# 	})
-
-
-# 	observeEvent(input[["btn_download_qc_metrics_before_qc"]], {
-# 	  p <- obj[["plot_object_qc_metrics_before_qc"]]
-# 	  file_name <- "qc_metrics_before_qc"
-# 	  file_format <- input[["radiobutton_qc_metrics_before_qc_file_format"]]
-
-# 	  # Create figure file
-# 	  file_name <- paste0(file_name, file_format)
-# 	  file_path <- file.path(figure_dir, file_name)
-	  
-# 	  # 生成PDF
-# 	  # pdf(pdf_file)
-# 	  ggsave(
-# 	    file_path,
-# 	    p,
-# 	    height = input[["qc_metrics_before_qc_height"]],
-# 	    width = input[["qc_metrics_before_qc_width"]], 
-# 	    dpi = input[["qc_metrics_before_qc_dpi"]] %>% as.numeric()
-# 	  )
-# 	  # dev.off()
-	  
-# 	  # Add a temporary directory as a static resource path
-# 	  # resource_path <- paste0("pdf_temp_", gsub("[^0-9]", "", Sys.time()))
-# 	  resource_path <- "temp_figure"
-# 	  addResourcePath(resource_path, dirname(file_path))
-	  
-# 	  # Build an accessible URL
-# 	  pdf_url <- paste0(resource_path, "/", file_name)
-
-# 	  # Open the file in a new tab using JavaScript.
-# 	  shinyjs::runjs(sprintf("window.open('%s', '_blank');", pdf_url))
-# 	})
-
-# }

@@ -23,9 +23,10 @@ Via *Load Data → File*, scProtocol accepts the following formats:
 
 If the selected directory contains `.fastq.gz` files, scProtocol launches `cellranger count` in the background (one run per immediate subdirectory). Just like the first import route, two directory structures are also accepted. Before starting, you should:
 
-1. (a) ensure that the paired-end read files of every sample follow the Cell Ranger naming convention, i.e., `{Sample}_S1_L00X_R1_001.fastq.gz` and `{Sample}_S1_L00X_R2_001.fastq.gz`, where `X` denotes the lane number;
+1. ensure that the paired-end read files of every sample follow the Cell Ranger naming convention, i.e., `{Sample}_S1_L00X_R1_001.fastq.gz` and `{Sample}_S1_L00X_R2_001.fastq.gz`, where `X` denotes the lane number;
 2. specify the resource limits (CPU cores, memory);
 3. click **Folder of reference genome** button to select a valid Cell Ranger reference directory (identifiable by `reference.json`). If you do not yet have a reference, download the appropriate pre-built genome from the <a href="https://www.10xgenomics.com/support/software/cell-ranger/downloads#reference-downloads" target="_blank">official 10x Genomics website</a>;
 4. click **Folder of fastq** button to select directory contains `.fastq.gz` files.
 
 When finished, click **Import results into platform** button to load the `filtered_feature_bc_matrix` outputs. Intermediate results  (`matrix.mtx.gz`, `barcodes.tsv.gz`, `features.tsv.gz`) can also be downloaded as a compressed archive by click **Download 10x results** button.
+

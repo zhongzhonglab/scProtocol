@@ -348,7 +348,7 @@ shinyUI(
             actionButton(
               "btn_run_pca", 
               "Run PCA", 
-              icon = NULL, 
+              icon = icon("paper-plane"), 
               class = "btn-success", 
               style = "margin-bottom: 10px; width: 100%;"
             ), 
@@ -386,13 +386,14 @@ shinyUI(
             ), 
             conditionalPanel(
               condition = "input.checkbox_run_integration_or_not", 
-              actionButton(
-                "btn_check_batch_effect", 
-                "Check Batch Effect", 
-                icon = NULL, 
-                class = "btn-primary", 
-                style = "margin-bottom: 10px; width: 100%;"
+              selectizeInput(
+                inputId = "picker_covariates_for_harmony", 
+                label = "Select the name(s) of covariates that harmony will remove its effect:", 
+                choices = NULL, 
+                selected = NULL, 
+                multiple = TRUE
               ), 
+              uiOutput("ui_num_pcs_for_harmony"), 
               actionButton(
                 "btn_run_data_integration", 
                 "Run Data Integration", 
@@ -402,7 +403,7 @@ shinyUI(
               )
             ), 
             hr(), 
-            h4("5. Cell Clstering", style = "margin-top: 0;"), 
+            h4("5. Cell Clustering", style = "margin-top: 0;"), 
             actionButton(
               "btn_clustering_settings", 
               "Settings", 
@@ -428,9 +429,9 @@ shinyUI(
                 sliderInput(
                   inputId = "resolution",
                   label = "Resolution:",
-                  min = 0.05,
+                  min = 0.01,
                   max = 1,
-                  value = 0.5, 
+                  value = 0.1, 
                   step = 0.01
                 ), 
                 uiOutput("slider_clustering_num_dims")
@@ -520,19 +521,15 @@ shinyUI(
                       inputId = "picker_automatic_annotation_llm", 
                       label = "Please select an LLM for automatic annotation:", 
                       choices = c(
-                        # "deepseek-reasoner", 
-                        # "deepseek-chat", 
-                        # "claude-opus-4-1-20250805", 
-                        "gemini-2.5-flash", 
-                        # 'kimi-k2-turbo-preview', 
-                        "doubao-seed-1-6-250615", 
-                        "deepseek-v4-flash (Need API Key)" = "deepseek-v4-flash", 
+                        llm_no_need_api_key, 
+                        "deepseek-v4.1-flash (Need API Key)" = "deepseek-flash", 
                         "deepseek-v4-pro (Need API Key)" = "deepseek-v4-pro"
                       ), 
                       width = "100%"
                     ), 
                     conditionalPanel(
-                      condition = "input.picker_automatic_annotation_llm != 'gemini-2.5-flash' && input.picker_automatic_annotation_llm != 'doubao-seed-1-6-250615'", 
+                      # condition = "input.picker_automatic_annotation_llm != 'gemini-3.8-flash' && input.picker_automatic_annotation_llm != 'kimi-k2.6'", 
+                      condition = sprintf("!['%s'].includes(input.picker_automatic_annotation_llm)", paste(llm_no_need_api_key, collapse = "', '")), 
                       textInput(
                         inputId = "text_api_key", 
                         label = "API key:", 
@@ -596,7 +593,7 @@ shinyUI(
               "btn_save", 
               "Save Seurat Object", 
               "Save seurat object as...", 
-              filetype = list(qs2="qs2", qs="qs", `Hierarchical Data Format version 5` = "h5ad", `R object` = "RData"), 
+              filetype = list(qs2="qs2", qs="qs", `Hierarchical Data Format version 5` = "h5ad", `R object` = "rds"), 
               viewtype = "detail", 
               icon = icon("save"), 
               disabled = TRUE, 
@@ -628,11 +625,7 @@ shinyUI(
                 uiOutput("ui_find_markers")
               )
             ), 
-            # fluidRow(
-            #   column(12, 
-            #     uiOutput("ui_gene_expression")
-            #   )
-            # ), 
+            br(), 
             fluidRow(
               column(12, 
                 uiOutput("ui_celltype_annotation")
@@ -741,6 +734,136 @@ shinyUI(
               fluidRow(
                 column(12, 
                   uiOutput("ui_deg_result")
+                )
+              )
+            )
+          )
+        )
+      ), 
+      bslib::nav_panel(
+        "inferCNV", 
+        fluidPage(
+          titlePanel(
+            title = div(
+              "inferCNV", 
+              style = "color: #2c3e50; font-weight: bold;"
+            )
+          ),
+          sidebarLayout(
+            sidebarPanel(
+              width = 3, 
+              tagList(
+                h4("1.Select a sample.", style = "margin-top: 0;"), 
+                selectizeInput(
+                  inputId = "picker_infercnv_attribute_sample", 
+                  label = "Please select a sample: ", 
+                  choices = NULL
+                ), 
+                hr(), 
+                h4("2.Select reference groups.", style = "margin-top: 0;"), 
+                selectizeInput(
+                  inputId = "picker_infercnv_attribute_reference_group", 
+                  label = "Select an attribute of cells for reference groups: ", 
+                  choices = NULL
+                ), 
+                selectizeInput(
+                  inputId = "picker_infercnv_attribute_reference_group_values", 
+                  label = "Select reference groups:", 
+                  choices = NULL, 
+                  selected = NULL, 
+                  multiple = TRUE
+                ), 
+                hr(), 
+                h4("3.(Optional) Select downsampling ratio for observation cells.", style = "margin-top: 0;"), 
+                # textOutput("text_observation_cell_num_infercnv") %>% 
+                #   htmltools::tagAppendAttributes(style = "white-space: pre-wrap;"), 
+                sliderInput(
+                  inputId = "slider_downsample_pct_infercnv",
+                  label = "Downsampling ratio (%):", 
+                  min = 0.1,
+                  max = 100, 
+                  step = 0.1, 
+                  value = 100), 
+                hr(), 
+                h4("4.Setting parameters for inferCNV program.", style = "margin-top: 0;"), 
+                radioButtons(
+                  inputId = "radiobutton_hmm_infercnv", 
+                  label = bslib::tooltip(
+                    trigger = list("Use HMM or not:", bsicons::bs_icon("info-circle")), 
+                    "When set to True, runs HMM to predict CNV level.", 
+                    placement = "top"), 
+                  choices = c("TRUE", "FALSE"), 
+                  inline = TRUE
+                ), 
+                sliderInput(
+                  inputId = "slider_cutoff_infercnv", 
+                  label = bslib::tooltip(
+                    trigger = list("Cutoff:", bsicons::bs_icon("info-circle")), 
+                    "Cut-off for the min average read counts per gene among reference cells. 10X data recommended 0.1, Smart-seq recommended 1.", 
+                    placement = "top"), 
+                  min = 0,
+                  max = 1,
+                  value = 0.1), 
+                radioButtons(
+                  inputId = "radiobutton_output_format_infercnv", 
+                  label = "Select the output file format:", 
+                  choices = c("pdf", "png"), 
+                  inline = TRUE
+                ), 
+                conditionalPanel(
+                  condition = "input.radiobutton_output_format_infercnv == 'png'", 
+                  selectizeInput(
+                    inputId = "png_dpi_infercnv", 
+                    label = "dpi: ", 
+                    choices = c(150, 300, 600),
+                    selected = 300
+                  )
+                ), 
+                sliderInput(
+                  inputId = "slider_cores_infercnv",
+                  label = "Select number of threads for parallel steps:",
+                  min = 1,
+                  max = TotalCores,
+                  value = floor(TotalCores / 2), 
+                  step = 1
+                ), 
+                hr(), 
+                actionButton(
+                  "btn_run_infercnv", 
+                  "Run inferCNV", 
+                  icon=icon("paper-plane"), 
+                  class = "btn-success", 
+                  style = "margin-bottom: 10px; width: 100%;"
+                )
+              )
+            ),
+            mainPanel(
+              fluidRow(
+                column(12, 
+                  bslib::card(
+                    height = "800px", 
+                    full_screen = TRUE,
+                    bslib::card_header("Result"),
+                    bslib::layout_sidebar(
+                      fillable = TRUE, 
+                      border_radius = TRUE, 
+                      sidebar = bslib::sidebar(
+                        title = "Settings of Plots", 
+                        width = card_sidebar_width, 
+                        tagList(
+                          uiOutput("ui_download_png_infercnv")
+                        ), 
+                        position = "right", 
+                        open = TRUE, 
+                        border = TRUE
+                      ), 
+                      fluidRow(
+                        column(12, 
+                          uiOutput("ui_plot_infercnv")
+                        )
+                      )
+                    )
+                  )
                 )
               )
             )
